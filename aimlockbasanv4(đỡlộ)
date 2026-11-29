@@ -1,8 +1,18 @@
 --[[
-    AIMLOCK + ESP - LONG BÉO (FIX LỆCH TÂM - ỔN ĐỊNH)
-    - Tâm aim tự động bù trừ (AIM_OFFSET_Y) để không bị lệch xuống cổ.
-    - Khóa mục tiêu khi đang bắn (không nhảy lung tung).
-    - Fix lỗi khoảng cách xa bị aim vào ngực.
+    AIMLOCK + ESP - LONG BÉO (FIXED BLACKLIST PERSIST)
+    - [Q] Bật/tắt Aimlock
+    - [B] Bật/tắt ESP
+    - [T] Ẩn/hiện menu (KHÔNG BAO GIỜ bị chặn)
+    - [H] Đổi phím aim: Chuột TRÁI ↔ Chuột PHẢI
+    - [J] Loại người dưới chuột khỏi aim + ESP (ấn lại để bỏ)
+    - [L] Mở/đóng BLACKLIST (có nút Bỏ + Bỏ tất cả)
+    - Giữ chuột (đã chọn) = aim
+    - Menu MỞ  : chặn game input + khoá chuột
+    - Menu ĐÓNG: trả phím về bình thường cho game
+    - BLACKLIST theo PLAYER -> không mất khi reset / qua màn
+    - AIM DÙNG CHUNG RANGE VỚI ESP (Config.ESPRange)
+    - [UPDATE] Aim gần mình nhất (3D). Nếu 2 mục tiêu chênh < DIST_EPSILON
+                thì ưu tiên thằng gần chuột hơn (tâm FOV).
 ]]
 
 local Players = game:GetService("Players")
