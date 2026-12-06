@@ -1,0 +1,13 @@
+local UserInputService = game:GetService("UserInputService")
+
+local hidden = false
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+
+    if input.KeyCode == Enum.KeyCode.V then
+        hidden = not hidden
+
+        UserInputService.MouseIconEnabled = not hidden
+    end
+end)
