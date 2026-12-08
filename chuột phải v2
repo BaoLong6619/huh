@@ -1,0 +1,159 @@
+-- Script Teleport + Camera mượt
+-- Teleport ra phía NGƯỢC hướng mình đang nhìn, tính từ mục tiêu, sát nhất có thể
+-- Hướng mặt GIỮ NGUYÊN, camera LERP mượt
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local rootPart = character:WaitForChild("HumanoidRootPart")
+local camera = workspace.CurrentCamera
+
+local isHoldingRightClick = false
+local lockedTarget = nil
+local lastTeleport = 0
+local TELEPORT_INTERVAL = 0.12
+local DISTANCE = 1.5
+
+-- Camera target để lerp mượt
+local camTargetCFrame = nil
+local CAM_LERP_SPEED = 12 -- càng lớn càng nhanh, 8-15 là mượt
+
+local function getNearestPlayerOnScreen()
+    local nearestPlayer = nil
+    local shortestDistance = math.huge
+    local rootPos = rootPart.Position
+    local viewportSize = camera.ViewportSize
+    local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+    
+    for _, otherPlayer in ipairs(Players:GetPlayers()) do
+        if otherPlayer ~= player then
+            local otherChar = otherPlayer.Character
+            if otherChar and otherChar:FindFirstChild("HumanoidRootPart") then
+                local otherRoot = otherChar.HumanoidRootPart
+                local otherHumanoid = otherChar:FindFirstChild("Humanoid")
+                if otherHumanoid and otherHumanoid.Health > 0 then
+                    local screenPoint, onScreen = camera:WorldToScreenPoint(otherRoot.Position)
+                    if onScreen then
+                        local distance = (rootPos - otherRoot.Position).Magnitude
+                        if distance < 100 then
+                            local distanceFromCenter = (Vector2.new(screenPoint.X, screenPoint.Y) - screenCenter).Magnitude
+                            if distanceFromCenter < shortestDistance then
+                                shortestDistance = distanceFromCenter
+                                nearestPlayer = otherPlayer
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nearestPlayer
+end
+
+local function isTargetValid(target)
+    if not target then return false end
+    local char = target.Character
+    if not char then return false end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChild("Humanoid")
+    if not hrp or not hum then return false end
+    if hum.Health <= 0 then return false end
+    return true
+end
+
+local function teleportToTarget(targetPlayer)
+    if not targetPlayer then return end
+    
+    local char = player.Character
+    if not char then return end
+    local rp = char:FindFirstChild("HumanoidRootPart")
+    if not rp then return end
+    
+    local targetChar = targetPlayer.Character
+    if not targetChar then return end
+    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+    if not targetRoot then return end
+    
+    local targetPosition = targetRoot.Position
+    
+    local currentLook = rp.CFrame.LookVector
+    local flatCurrentLook = Vector3.new(currentLook.X, 0, currentLook.Z)
+    if flatCurrentLook.Magnitude < 0.001 then
+        flatCurrentLook = Vector3.new(0, 0, -1)
+    else
+        flatCurrentLook = flatCurrentLook.Unit
+    end
+    
+    local teleportPosition = targetPosition - (flatCurrentLook * DISTANCE)
+    teleportPosition = Vector3.new(teleportPosition.X, targetPosition.Y, teleportPosition.Z)
+    
+    -- Teleport vị trí + hướng mặt ngay lập tức
+    rp.CFrame = CFrame.lookAlong(teleportPosition, flatCurrentLook, Vector3.new(0, 1, 0))
+    
+    -- Camera KHÔNG gán thẳng, chỉ set target để lerp ở RenderStepped
+    local camPos = teleportPosition - (flatCurrentLook * 5) + Vector3.new(0, 2, 0)
+    camTargetCFrame = CFrame.lookAt(camPos, teleportPosition, Vector3.new(0, 1, 0))
+end
+
+-- Vòng lặp teleport
+RunService.Heartbeat:Connect(function(dt)
+    if not isHoldingRightClick then return end
+    if not isTargetValid(lockedTarget) then
+        lockedTarget = nil
+        isHoldingRightClick = false
+        camTargetCFrame = nil
+        return
+    end
+    
+    lastTeleport += dt
+    if lastTeleport >= TELEPORT_INTERVAL then
+        lastTeleport = 0
+        teleportToTarget(lockedTarget)
+    end
+end)
+
+-- Camera lerp mượt mỗi frame
+RunService.RenderStepped:Connect(function(dt)
+    camera = workspace.CurrentCamera
+    if camTargetCFrame and camera then
+        -- Lerp mượt vị trí + hướng camera
+        local alpha = math.clamp(dt * CAM_LERP_SPEED, 0, 1)
+        camera.CFrame = camera.CFrame:Lerp(camTargetCFrame, alpha)
+    end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 and not gameProcessed then
+        if isHoldingRightClick then return end
+        isHoldingRightClick = true
+        lastTeleport = 0
+        
+        lockedTarget = getNearestPlayerOnScreen()
+        if not lockedTarget then
+            isHoldingRightClick = false
+            return
+        end
+        
+        teleportToTarget(lockedTarget)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input, gameProcessed)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        isHoldingRightClick = false
+        lockedTarget = nil
+        camTargetCFrame = nil
+    end
+end)
+
+player.CharacterAdded:Connect(function(newChar)
+    character = newChar
+    rootPart = newChar:WaitForChild("HumanoidRootPart")
+    camera = workspace.CurrentCamera
+    lockedTarget = nil
+    isHoldingRightClick = false
+    camTargetCFrame = nil
+end)
