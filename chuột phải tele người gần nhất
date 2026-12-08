@@ -1,0 +1,156 @@
+-- Script Teleport + Xoay Mặt (Nhấn 1 lần, giữ thì teleport liên tục)
+-- Đặt trong StarterCharacterScripts
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local rootPart = character:WaitForChild("HumanoidRootPart")
+local camera = workspace.CurrentCamera
+
+-- Biến kiểm soát
+local isHoldingRightClick = false
+local teleportConnection = nil
+local cooldownTime = 0.12 -- Thời gian giữa mỗi lần teleport khi giữ chuột
+
+-- HÀM: Lấy người chơi gần nhất trong màn hình
+local function getNearestPlayerOnScreen()
+    local nearestPlayer = nil
+    local shortestDistance = math.huge
+    local rootPos = rootPart.Position
+    
+    local viewportSize = camera.ViewportSize
+    local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
+    
+    for _, otherPlayer in ipairs(Players:GetPlayers()) do
+        if otherPlayer ~= player then
+            local otherChar = otherPlayer.Character
+            if otherChar and otherChar:FindFirstChild("HumanoidRootPart") then
+                local otherRoot = otherChar.HumanoidRootPart
+                local otherHumanoid = otherChar:FindFirstChild("Humanoid")
+                
+                if otherHumanoid and otherHumanoid.Health > 0 then
+                    local screenPoint, onScreen = camera:WorldToScreenPoint(otherRoot.Position)
+                    
+                    if onScreen then
+                        local distance = (rootPos - otherRoot.Position).Magnitude
+                        
+                        if distance < 100 then
+                            local distanceFromCenter = (Vector2.new(screenPoint.X, screenPoint.Y) - screenCenter).Magnitude
+                            
+                            if distanceFromCenter < shortestDistance then
+                                shortestDistance = distanceFromCenter
+                                nearestPlayer = otherPlayer
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    
+    return nearestPlayer
+end
+
+-- HÀM: Teleport + Xoay mặt NGAY LẬP TỨC
+local function teleportAndRotate()
+    -- Cập nhật character
+    character = player.Character
+    if not character then return end
+    
+    rootPart = character:FindFirstChild("HumanoidRootPart")
+    if not rootPart then return end
+    
+    camera = workspace.CurrentCamera
+    if not camera then return end
+    
+    -- Tìm người chơi gần nhất trong màn hình
+    local targetPlayer = getNearestPlayerOnScreen()
+    if not targetPlayer then return end
+    
+    local targetChar = targetPlayer.Character
+    if not targetChar then return end
+    
+    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+    if not targetRoot then return end
+    
+    -- Lấy thông tin vị trí
+    local targetPosition = targetRoot.Position
+    local targetLookVector = targetRoot.CFrame.LookVector
+    
+    -- Tính vị trí sau lưng
+    local behindPosition = targetPosition - (targetLookVector * 2.5)
+    behindPosition = Vector3.new(behindPosition.X, targetPosition.Y, behindPosition.Z)
+    
+    -- === TELEPORT NGAY LẬP TỨC ===
+    rootPart.CanCollide = false
+    rootPart.CFrame = CFrame.new(behindPosition)
+    
+    -- === XOAY MẶT NGAY LẬP TỨC ===
+    local directionToTarget = (targetPosition - behindPosition).Unit
+    local lookDirection = Vector3.new(directionToTarget.X, 0, directionToTarget.Z).Unit
+    
+    if lookDirection.Magnitude > 0.001 then
+        -- Xoay nhân vật
+        rootPart.CFrame = CFrame.lookAlong(rootPart.Position, lookDirection, Vector3.new(0, 1, 0))
+        
+        -- Xoay camera (phá Shift Lock)
+        if camera then
+            local newCameraPos = rootPart.Position - (lookDirection * 5) + Vector3.new(0, 2, 0)
+            camera.CFrame = CFrame.lookAt(newCameraPos, rootPart.Position, Vector3.new(0, 1, 0))
+        end
+    end
+    
+    task.wait(0.05)
+    rootPart.CanCollide = true
+end
+
+-- === XỬ LÝ KHI NHẤN CHUỘT PHẢI ===
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 and not gameProcessed then
+        isHoldingRightClick = true
+        
+        -- === LẦN NHẤN ĐẦU TIÊN: TELEPORT 1 LẦN ===
+        teleportAndRotate()
+        
+        -- === SAU ĐÓ NẾU VẪN GIỮ: TELEPORT LIÊN TỤC ===
+        if teleportConnection then
+            teleportConnection:Disconnect()
+        end
+        
+        teleportConnection = RunService.Heartbeat:Connect(function()
+            if isHoldingRightClick then
+                teleportAndRotate()
+                -- Thêm delay nhẹ để không bị giật
+                task.wait(cooldownTime)
+            end
+        end)
+    end
+end)
+
+-- === XỬ LÝ KHI THẢ CHUỘT PHẢI ===
+UserInputService.InputEnded:Connect(function(input, gameProcessed)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        isHoldingRightClick = false
+        
+        -- Ngắt vòng lặp teleport liên tục
+        if teleportConnection then
+            teleportConnection:Disconnect()
+            teleportConnection = nil
+        end
+    end
+end)
+
+-- CẬP NHẬT KHI RESPAWN
+player.CharacterAdded:Connect(function(newChar)
+    character = newChar
+    rootPart = character:WaitForChild("HumanoidRootPart")
+    camera = workspace.CurrentCamera
+end)
+
+-- CẬP NHẬT CAMERA
+RunService.RenderStepped:Connect(function()
+    camera = workspace.CurrentCamera
+end)
