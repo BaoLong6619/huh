@@ -68,6 +68,7 @@ MainFrame.Position = UDim2.new(0.5, -160, 0.5, -120)
 MainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 MainFrame.BorderSizePixel = 0
 MainFrame.Parent = ScreenGui
+MainFrame.Visible = false  -- Ẩn GUI chính khi mới mở script
 makeDraggable(MainFrame)
 
 local UICornerMain = Instance.new("UICorner")
@@ -272,6 +273,9 @@ end)
 
 -- Khởi chạy ban đầu
 applyStats()
+
+-- Đảm bảo GUI ẩn sau khi mọi thứ đã khởi tạo xong
+MainFrame.Visible = false
 
 -- Cập nhật liên tục mỗi 0.2 giây
 task.spawn(function()
