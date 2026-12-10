@@ -98,7 +98,7 @@ TabFrame.Parent = MainFrame
 -- Biến chỉ số
 local defaultSpeed = 16
 local defaultJump = 50
-local currentSpeed = defaultSpeed
+local currentSpeed = 100  -- Mặc định speed 100 khi mới mở script
 local currentJump = defaultJump
 
 local function getHumanoid()
@@ -272,3 +272,11 @@ end)
 
 -- Khởi chạy ban đầu
 applyStats()
+
+-- Cập nhật liên tục mỗi 0.2 giây
+task.spawn(function()
+    while true do
+        task.wait(0.2)
+        applyStats()
+    end
+end)
