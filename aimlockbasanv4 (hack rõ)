@@ -37,7 +37,7 @@ local OUTLINE_TRANSPARENCY = 0
 local AIM_OFFSET_Y = 0.3
 
 local Config = {
-    AimSpeed        = 0.21,
+    AimSpeed        = 1,
     RetargetTime    = 0.15,
     FOV             = 150,
     ESPRange        = 500,
