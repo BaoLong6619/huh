@@ -1,0 +1,1 @@
+loadstring(game:HttpGet("https://raw.githubusercontent.com/ZesMisty/Misty/refs/heads/main/Mist.lua"))()
