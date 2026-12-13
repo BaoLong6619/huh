@@ -5,7 +5,7 @@
     - [B] ESP
     - [T] Menu
     - [H] Đổi phím aim
-    - [J] Blacklist
+    - [J] Blacklist NGƯỜI/BOT GẦN CHUỘT NHẤT (không cần raycast trúng)
     - [L] Blacklist Panel
 ]]
 
@@ -36,13 +36,15 @@ local Config = {
     AimKey          = Enum.UserInputType.MouseButton1,
     AutoLock        = true,
 
-    BehindDistance  = 10,  -- Khoảng cách xa
-    SideDistance    = 6,   -- Khoảng cách lệch sang bên
-    BehindHeight    = 0,   -- Độ cao cơ bản
+    BehindDistance  = 10,
+    SideDistance    = 6,
+    BehindHeight    = 0,
     MaxVelocity     = 1000,
     Responsiveness  = 200,
     MaxForce        = 1e6,
     Noclip          = true,
+
+    JRadius         = 150, -- bán kính tìm quanh chuột (px)
 }
 
 local AimbotEnabled = false
@@ -258,25 +260,59 @@ local function getBestTarget()
 end
 
 --============================================================
--- MODEL DƯỚI CHUỘT (J)
+-- NÂNG CẤP J: TÌM MODEL GẦN CHUỘT NHẤT (KHÔNG CẦN RAYCAST TRÚNG)
 --============================================================
-local function getModelUnderMouse()
-    local mouse = UserInputService:GetMouseLocation()
+local function getNearestModelToMouse()
     local cam = workspace.CurrentCamera
     if not cam then return nil end
-    local ray = cam:ViewportPointToRay(mouse.X, mouse.Y)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    local ignore = {}
-    if localPlayer.Character then table.insert(ignore, localPlayer.Character) end
-    params.FilterDescendantsInstances = ignore
-    local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
-    if not result then return nil end
-    local model = result.Instance:FindFirstAncestorOfClass("Model")
-    if not model then return nil end
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    if not hum or hum.Health <= 0 then return nil end
-    return model
+    local mouse = UserInputService:GetMouseLocation()
+    local mouseV2 = Vector2.new(mouse.X, mouse.Y)
+
+    local candidates = {}
+
+    -- Players
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= localPlayer and v.Character then
+            local hum = v.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local part = v.Character:FindFirstChild("HeadHB")
+                    or v.Character:FindFirstChild("Head")
+                    or v.Character:FindFirstChild("HumanoidRootPart")
+                if part then
+                    local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and sp.Z > 0 then
+                        local d = (Vector2.new(sp.X, sp.Y) - mouseV2).Magnitude
+                        table.insert(candidates, {model = v.Character, dist = d, plr = v})
+                    end
+                end
+            end
+        end
+    end
+
+    -- Bots
+    for _, model in ipairs(getBots()) do
+        local hum = model:FindFirstChildOfClass("Humanoid")
+        if hum and hum.Health > 0 then
+            local part = model:FindFirstChild("HeadHB")
+                or model:FindFirstChild("Head")
+                or model:FindFirstChild("HumanoidRootPart")
+            if part then
+                local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                if onScreen and sp.Z > 0 then
+                    local d = (Vector2.new(sp.X, sp.Y) - mouseV2).Magnitude
+                    table.insert(candidates, {model = model, dist = d, plr = nil})
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b) return a.dist < b.dist end)
+    for _, c in ipairs(candidates) do
+        if c.dist <= Config.JRadius then
+            return c.model, c.plr
+        end
+    end
+    return nil
 end
 
 --============================================================
@@ -426,38 +462,25 @@ local function startFollowing()
         end
         if not alignPos or not alignOri then return end
 
-        -- Tính hướng Camera để tạo độ nghiêng theo hướng nhìn của mình
         local camLook = camera.CFrame.LookVector
         local camRight = camera.CFrame.RightVector
 
-        -- Bỏ trục Y của Camera để lấy hướng ngang
         local flatCamLook = Vector3.new(camLook.X, 0, camLook.Z)
         if flatCamLook.Magnitude > 1e-3 then flatCamLook = flatCamLook.Unit else flatCamLook = Vector3.new(0, 0, -1) end
 
-        -- Hướng lưng của địch
         local backDir = -tRoot.CFrame.LookVector
         backDir = Vector3.new(backDir.X, 0, backDir.Z)
         if backDir.Magnitude < 1e-3 then backDir = Vector3.new(0, 0, 1) else backDir = backDir.Unit end
 
-        -- Hướng lệch sang bên của địch
         local rightDir = tRoot.CFrame.LookVector:Cross(Vector3.new(0, 1, 0))
         rightDir = Vector3.new(rightDir.X, 0, rightDir.Z)
         if rightDir.Magnitude < 1e-3 then rightDir = Vector3.new(1, 0, 0) else rightDir = rightDir.Unit end
 
-        -- Vị trí cơ bản: sau lưng + lệch bên
         local basePos = tRoot.Position + (backDir * Config.BehindDistance) + (rightDir * Config.SideDistance)
-        
-        -- TÍNH ĐỘ CAO DỰA VÀO GÓC NHÌN XUỐNG CỦA MÌNH:
-        -- Nếu cam nhìn xuống (Y âm) -> mình bay lên cao tương ứng
-        -- Nếu cam nhìn lên (Y dương) -> mình bay thấp xuống tương ứng
-        local pitchOffset = -camLook.Y * (Config.BehindDistance * 0.8) 
-        
+        local pitchOffset = -camLook.Y * (Config.BehindDistance * 0.8)
         local targetPos = basePos + Vector3.new(0, Config.BehindHeight + pitchOffset, 0)
 
-        -- Di chuyển tới vị trí đó
         alignPos.Position = targetPos
-        
-        -- Luôn nhìn về phía địch
         alignOri.CFrame = CFrame.lookAt(targetPos, tRoot.Position)
     end)
     return true
@@ -477,10 +500,6 @@ end
 --============================================================
 -- ESP (FIX TRIỆT ĐỂ - PARENT VÀO CHARACTER ĐỊCH)
 -- ============================================================
--- Việc parent Highlight vào Character của địch giúp:
--- 1. Mình chết (PlayerGui bị xoá) -> Highlight vẫn sống vì nó nằm trong địch.
--- 2. Địch respawn -> Character cũ bị xoá -> Highlight tự mất -> tự tạo cái mới.
--- ============================================================
 local activeHighlights = {}
 
 local function createHighlight(model, isBot)
@@ -491,7 +510,7 @@ local function createHighlight(model, isBot)
         existing.Enabled = true
         return existing
     end
-    
+
     local hl = Instance.new("Highlight")
     hl.Name = tag
     hl.FillColor = isBot and BOT_FILL or PLAYER_FILL
@@ -501,7 +520,7 @@ local function createHighlight(model, isBot)
     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     hl.Adornee = model
     hl.Enabled = true
-    hl.Parent = model -- PARENT VÀO CHARACTER (Fix chính)
+    hl.Parent = model
     return hl
 end
 
@@ -551,19 +570,16 @@ local function updateESP()
             end
         end
     end
-    
-    -- Xoá highlight cũ
+
     for model, _ in pairs(activeHighlights) do
         if not visible[model] or not model.Parent or isBlacklisted(model) then
             removeHighlightFor(model)
             activeHighlights[model] = nil
         end
     end
-    
-    -- Tạo hoặc phục hồi highlight
+
     for model, isBot in pairs(visible) do
         local hl = activeHighlights[model]
-        -- Update liên tục: Nếu highlight không còn, hoặc parent sai, hoặc bị tắt -> fix ngay
         if not hl or not hl.Parent or hl.Adornee ~= model or not hl.Enabled then
             local newHl = createHighlight(model, isBot)
             activeHighlights[model] = newHl
@@ -602,7 +618,6 @@ for _, player in ipairs(Players:GetPlayers()) do
     end
 end
 
--- Cứ 0.5s dọn dẹp cache rác 1 lần để ESP luôn sạch
 task.spawn(function()
     while task.wait(1) do
         for model, _ in pairs(activeHighlights) do
@@ -690,7 +705,7 @@ Page.BackgroundTransparency = 1
 Page.BorderSizePixel = 0
 Page.ScrollBarThickness = 3
 Page.ScrollBarImageColor3 = MainColor
-Page.CanvasSize = UDim2.new(0, 0, 0, 720)
+Page.CanvasSize = UDim2.new(0, 0, 0, 780)
 Instance.new("UIListLayout", Page).Padding = UDim.new(0, 6)
 
 --============================================================
@@ -811,7 +826,7 @@ local function refreshBlacklistUI()
         local empty = Instance.new("TextLabel", BLPage)
         empty.Size = UDim2.new(1, 0, 0, 40)
         empty.BackgroundTransparency = 1
-        empty.Text = "  (Trống — lia chuột + ấn J để loại)"
+        empty.Text = "  (Trống — lia chuột gần + ấn J để loại)"
         empty.TextColor3 = Color3.fromRGB(150, 150, 160)
         empty.Font = Enum.Font.Gotham
         empty.TextSize = 11
@@ -1026,6 +1041,7 @@ createSlider("BEHIND DIST (studs)", 2, 30, Config.BehindDistance, function(v) Co
 createSlider("SIDE DIST (nghiêng)", -15, 15, Config.SideDistance, function(v) Config.SideDistance = v end)
 createSlider("BEHIND HEIGHT (studs)", -5, 15, Config.BehindHeight, function(v) Config.BehindHeight = v end)
 createSlider("MAX VELOCITY (lao)", 100, 3000, Config.MaxVelocity, function(v) Config.MaxVelocity = v end)
+createSlider("J RADIUS (px)", 50, 500, Config.JRadius, function(v) Config.JRadius = v end)
 
 local OpenBLBtn = Instance.new("TextButton", Page)
 OpenBLBtn.Size = UDim2.new(1, 0, 0, 34)
@@ -1043,10 +1059,10 @@ OpenBLBtn.MouseButton1Click:Connect(function()
 end)
 
 local HelpBox = Instance.new("TextLabel", Page)
-HelpBox.Size = UDim2.new(1, 0, 0, 140)
+HelpBox.Size = UDim2.new(1, 0, 0, 150)
 HelpBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
 HelpBox.BorderSizePixel = 0
-HelpBox.Text = "  [E] Aim + Lao chéo không trung\n  [B] ESP  [T] Menu  [L] Blacklist\n  [H] Đổi phím aim  [J] Loại người dưới chuột\n  Nhìn xuống = bay cao, nhìn lên = bay thấp"
+HelpBox.Text = "  [E] Aim + Lao chéo không trung\n  [B] ESP  [T] Menu  [L] Blacklist\n  [H] Đổi phím aim\n  [J] Loại NGƯỜI/BOT GẦN CHUỘT NHẤT\n  Nhìn xuống = bay cao, nhìn lên = bay thấp\n  Chỉnh J RADIUS để đổi bán kính tìm"
 HelpBox.TextColor3 = Color3.fromRGB(180, 180, 180)
 HelpBox.Font = Enum.Font.Gotham
 HelpBox.TextSize = 11
@@ -1102,22 +1118,31 @@ local function handleScriptKey(actionName, inputState, inputObject)
             updateAllUI()
             aiming = false
         elseif key == Enum.KeyCode.J then
-            local model = getModelUnderMouse()
+            -- NÂNG CẤP: tìm model gần chuột nhất (không cần raycast trúng)
+            local model, plr = getNearestModelToMouse()
             if model then
-                local plr = Players:GetPlayerFromCharacter(model)
                 if plr then
-                    if BlacklistPlayers[plr] then BlacklistPlayers[plr] = nil
-                    else BlacklistPlayers[plr] = true end
+                    if BlacklistPlayers[plr] then
+                        BlacklistPlayers[plr] = nil
+                    else
+                        BlacklistPlayers[plr] = true
+                        removeHighlightFor(model)
+                        activeHighlights[model] = nil
+                    end
                 else
-                    if BlacklistBots[model] then BlacklistBots[model] = nil
-                    else BlacklistBots[model] = true end
+                    if BlacklistBots[model] then
+                        BlacklistBots[model] = nil
+                    else
+                        BlacklistBots[model] = true
+                        removeHighlightFor(model)
+                        activeHighlights[model] = nil
+                    end
                 end
-                removeHighlightFor(model)
-                activeHighlights[model] = nil
                 if targetPart and targetPart:FindFirstAncestorOfClass("Model") == model then
                     targetPart = nil
                 end
                 if BlacklistPanel.Visible then refreshBlacklistUI() end
+                updateESP()
             end
         elseif key == Enum.KeyCode.L then
             BlacklistPanel.Visible = not BlacklistPanel.Visible
@@ -1163,5 +1188,7 @@ end)
 print("═══════════════════════════════════════════════")
 print("  AIMLOCK + ESP - LONG BÉO (E = AIM + LAO NGHIÊNG)")
 print("  [E] Aim + Lao nghiêng + Dịch chuyển theo góc nhìn")
-print("  [B] ESP  [T] Menu  [H] Đổi phím aim  [J] Loại  [L] Blacklist")
+print("  [B] ESP  [T] Menu  [H] Đổi phím aim")
+print("  [J] Loại NGƯỜI/BOT GẦN CHUỘT NHẤT (không cần trúng)")
+print("  [L] Blacklist")
 print("═══════════════════════════════════════════════")
