@@ -461,18 +461,14 @@ function stopFollowing()
 end
 
 --============================================================
--- ESP (FIX — tự phục hồi khi mất)
+-- ESP (GỐC — y hệt file bạn đưa)
 --============================================================
 local activeHighlights = {}
 
-local function ensureHighlight(model, isBot)
+local function createHighlight(model, isBot)
     local tag = isBot and "BotHighlight" or "PlayerHighlight"
     local existing = model:FindFirstChild(tag)
-    if existing and existing:IsA("Highlight") then
-        existing.Adornee = model
-        existing.Enabled = true
-        return existing
-    end
+    if existing then return existing end
     local hl = Instance.new("Highlight")
     hl.Name = tag
     hl.FillColor = isBot and BOT_FILL or PLAYER_FILL
@@ -481,7 +477,6 @@ local function ensureHighlight(model, isBot)
     hl.OutlineTransparency = OUTLINE_TRANSPARENCY
     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     hl.Adornee = model
-    hl.Enabled = true
     hl.Parent = PlayerGui
     return hl
 end
@@ -515,32 +510,33 @@ local function updateESP()
         if v ~= localPlayer and v.Character and not BlacklistPlayers[v] then
             local root = v.Character:FindFirstChild("HumanoidRootPart")
             local hum = v.Character:FindFirstChildOfClass("Humanoid")
-            if root and hum and hum.Health > 0 and (root.Position - origin).Magnitude <= range then
-                visible[v.Character] = false
+            if root and hum and hum.Health > 0 then
+                if (root.Position - origin).Magnitude <= range then
+                    visible[v.Character] = false
+                end
             end
         end
     end
     for _, model in ipairs(getBots()) do
         if not BlacklistBots[model] then
             local root = model:FindFirstChild("HumanoidRootPart")
-            if root and (root.Position - origin).Magnitude <= range then
-                visible[model] = true
+            if root then
+                if (root.Position - origin).Magnitude <= range then
+                    visible[model] = true
+                end
             end
         end
     end
-
     for model, _ in pairs(activeHighlights) do
         if not visible[model] or not model.Parent or isBlacklisted(model) then
             removeHighlightFor(model)
             activeHighlights[model] = nil
         end
     end
-
     for model, isBot in pairs(visible) do
-        local hl = activeHighlights[model]
-        if not hl or not hl.Parent or hl.Adornee ~= model or not hl.Enabled then
-            local newHl = ensureHighlight(model, isBot)
-            activeHighlights[model] = newHl
+        if not activeHighlights[model] then
+            local hl = createHighlight(model, isBot)
+            activeHighlights[model] = hl
         end
     end
 end
@@ -564,33 +560,17 @@ Players.PlayerAdded:Connect(function(player)
     end)
 end)
 for _, player in ipairs(Players:GetPlayers()) do
-    player.CharacterAdded:Connect(function(character)
-        task.wait(0.1)
-        if BlacklistPlayers[player] and character then
-            removeHighlightFor(character)
-            activeHighlights[character] = nil
-        end
-        updateESP()
-    end)
-end
-
--- FIX ESP MẤT KHI CHẾT: khi chính bạn respawn → clear cache + update lại
-localPlayer.CharacterAdded:Connect(function(character)
-    task.wait(0.5)
-    activeHighlights = {}
-    updateESP()
-end)
-
--- FIX: ScreenGui bị xoá (khi chết) → dọn cache
-PlayerGui.ChildRemoved:Connect(function(child)
-    if child.Name == "LongBeo_AimlockESP" then
-        activeHighlights = {}
-        task.wait(0.3)
-        if PlayerGui:FindFirstChild("LongBeo_AimlockESP") then
+    if player ~= localPlayer then
+        player.CharacterAdded:Connect(function(character)
+            task.wait(0.1)
+            if BlacklistPlayers[player] and character then
+                removeHighlightFor(character)
+                activeHighlights[character] = nil
+            end
             updateESP()
-        end
+        end)
     end
-end)
+end
 
 --============================================================
 -- GUI
