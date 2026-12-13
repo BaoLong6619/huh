@@ -1,0 +1,1145 @@
+--[[
+    AIMLOCK + ESP - LONG BÉO (E = AIM + LAO)
+    - [E] Bật/tắt: AIM ngay + LAO sau lưng người GẦN CHUỘT NHẤT + NOCLIP
+    - [B] Bật/tắt ESP
+    - [T] Ẩn/hiện menu
+    - [H] Đổi phím aim: Chuột TRÁI ↔ Chuột PHẢI
+    - [J] Loại người dưới chuột khỏi aim + ESP (ấn lại để bỏ)
+    - [L] Mở/đóng BLACKLIST
+    - BLACKLIST theo PLAYER -> không mất khi reset / qua màn
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+
+local localPlayer = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+local PlayerGui = localPlayer:WaitForChild("PlayerGui")
+
+local PLAYER_FILL = Color3.fromRGB(255, 0, 0)
+local PLAYER_OUTLINE = Color3.fromRGB(255, 255, 255)
+local BOT_FILL = Color3.fromRGB(255, 220, 0)
+local BOT_OUTLINE = Color3.fromRGB(255, 180, 0)
+local FILL_TRANSPARENCY = 0.5
+local OUTLINE_TRANSPARENCY = 0
+
+local Config = {
+    AimSpeed        = 0.25,
+    RetargetTime    = 0.15,
+    FOV             = 2000,
+    ESPRange        = 500,
+    PriorityPlayer  = true,
+    ESPUpdateRate   = 0.1,
+    BotScanRate     = 1.0,
+    AimKey          = Enum.UserInputType.MouseButton1,
+    AutoLock        = true,
+
+    BehindDistance  = 10,
+    BehindHeight    = 0,
+    MaxVelocity     = 1000,
+    Responsiveness  = 200,
+    MaxForce        = 1e6,
+    Noclip          = true,
+}
+
+local AimbotEnabled = false
+local aiming = false
+local targetPart = nil
+local lastRetarget = 0
+local espenabled = false
+
+local Following = false
+local lockedTargetModel = nil
+local followConn = nil
+local noclipConn = nil
+local alignPos = nil
+local alignOri = nil
+local alignAttachment = nil
+
+--============================================================
+-- BLACKLIST
+--============================================================
+local BlacklistPlayers = {}
+local BlacklistBots = {}
+
+local function isBlacklisted(model)
+    if not model then return false end
+    local plr = Players:GetPlayerFromCharacter(model)
+    if plr then return BlacklistPlayers[plr] == true end
+    return BlacklistBots[model] == true
+end
+
+local uiRefs = { toggles = {} }
+local hasMouseMoveRel = (type(mousemoverel) == "function")
+local hasMouseMoveAbs = (type(mousemoveabs) == "function")
+print("[AIMLOCK] mousemoverel:", hasMouseMoveRel and "OK" or "NIL")
+print("[AIMLOCK] mousemoveabs:", hasMouseMoveAbs and "OK" or "NIL")
+
+--============================================================
+-- BOT DETECTION
+--============================================================
+local function isBotModel(model)
+    if not model or not model.Parent then return false end
+    if not model:IsA("Model") then return false end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    if Players:GetPlayerFromCharacter(model) then return false end
+    return true
+end
+
+local botCache = {}
+local lastBotScan = 0
+local function scanBots()
+    local bots, seen = {}, {}
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("Humanoid") and obj.Parent then
+            local model = obj.Parent
+            if not seen[model] and isBotModel(model) and obj.Health > 0 then
+                seen[model] = true
+                table.insert(bots, model)
+            end
+        end
+    end
+    return bots
+end
+local function getBots()
+    local now = tick()
+    if now - lastBotScan >= Config.BotScanRate then
+        lastBotScan = now
+        botCache = scanBots()
+        for model, _ in pairs(BlacklistBots) do
+            if not model.Parent then BlacklistBots[model] = nil end
+        end
+    end
+    return botCache
+end
+
+--============================================================
+-- WALL CHECK
+--============================================================
+local raycastParams = RaycastParams.new()
+raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+raycastParams.IgnoreWater = true
+
+local function isVisible(tPart)
+    if not tPart or not tPart.Parent then return false end
+    local cam = workspace.CurrentCamera
+    if not cam then return false end
+    local ignore = {}
+    if localPlayer.Character then table.insert(ignore, localPlayer.Character) end
+    local targetChar = tPart:FindFirstAncestorOfClass("Model")
+    if targetChar then table.insert(ignore, targetChar) end
+    raycastParams.FilterDescendantsInstances = ignore
+    local result = workspace:Raycast(cam.CFrame.Position, tPart.Position - cam.CFrame.Position, raycastParams)
+    return result == nil
+end
+
+--============================================================
+-- TÌM NGƯỜI GẦN CHUỘT NHẤT (E)
+--============================================================
+local function findNearestToMouse()
+    local cam = workspace.CurrentCamera
+    if not cam then return nil, nil end
+    local mouse = UserInputService:GetMouseLocation()
+    local bestModel, bestPart, bestDist = nil, nil, math.huge
+
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= localPlayer and v.Character and not BlacklistPlayers[v] then
+            local hum = v.Character:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local part = v.Character:FindFirstChild("Head")
+                    or v.Character:FindFirstChild("HumanoidRootPart")
+                if part then
+                    local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and sp.Z > 0 then
+                        local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(mouse.X, mouse.Y)).Magnitude
+                        if d < bestDist then
+                            bestDist = d
+                            bestModel = v.Character
+                            bestPart = part
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _, model in ipairs(getBots()) do
+        if not BlacklistBots[model] then
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
+                local part = model:FindFirstChild("Head")
+                    or model:FindFirstChild("HumanoidRootPart")
+                if part then
+                    local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and sp.Z > 0 then
+                        local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(mouse.X, mouse.Y)).Magnitude
+                        if d < bestDist then
+                            bestDist = d
+                            bestModel = model
+                            bestPart = part
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestModel, bestPart
+end
+
+--============================================================
+-- AIM TARGET (gốc)
+--============================================================
+local targetCache = {}
+local lastTargetScan = 0
+
+local function rebuildTargetCache()
+    local all = {}
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= localPlayer and v.Character and not BlacklistPlayers[v] then
+            local hum = v.Character:FindFirstChildOfClass("Humanoid")
+            local root = v.Character:FindFirstChild("HumanoidRootPart")
+            if hum and hum.Health > 0 and root then
+                local part = v.Character:FindFirstChild("HeadHB")
+                    or v.Character:FindFirstChild("Head")
+                    or root
+                if part then
+                    table.insert(all, {part = part, root = root, isBot = false})
+                end
+            end
+        end
+    end
+    for _, model in ipairs(getBots()) do
+        if not BlacklistBots[model] then
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            local root = model:FindFirstChild("HumanoidRootPart")
+            if hum and hum.Health > 0 and root then
+                local part = model:FindFirstChild("HeadHB")
+                    or model:FindFirstChild("Head")
+                    or root
+                if part then
+                    table.insert(all, {part = part, root = root, isBot = true})
+                end
+            end
+        end
+    end
+    targetCache = all
+end
+
+local function getBestTarget()
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local now = tick()
+    if now - lastTargetScan >= Config.RetargetTime then
+        lastTargetScan = now
+        rebuildTargetCache()
+    end
+    local viewport = cam.ViewportSize
+    local center = Vector2.new(viewport.X / 2, viewport.Y / 2)
+    local bestPart, bestDist = nil, math.huge
+    for _, t in ipairs(targetCache) do
+        if t.part.Parent and t.root.Parent then
+            local sp, onScreen = cam:WorldToViewportPoint(t.part.Position)
+            if onScreen and sp.Z > 0 then
+                local distToCenter = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                if distToCenter <= Config.FOV and isVisible(t.part) then
+                    local weight = 1
+                    if Config.PriorityPlayer and t.isBot then weight = 1.5 end
+                    local weighted = distToCenter * weight
+                    if weighted < bestDist then
+                        bestDist = weighted
+                        bestPart = t.part
+                    end
+                end
+            end
+        end
+    end
+    return bestPart
+end
+
+--============================================================
+-- MODEL DƯỚI CHUỘT (J)
+--============================================================
+local function getModelUnderMouse()
+    local mouse = UserInputService:GetMouseLocation()
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local ray = cam:ViewportPointToRay(mouse.X, mouse.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local ignore = {}
+    if localPlayer.Character then table.insert(ignore, localPlayer.Character) end
+    params.FilterDescendantsInstances = ignore
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+    if not result then return nil end
+    local model = result.Instance:FindFirstAncestorOfClass("Model")
+    if not model then return nil end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    return model
+end
+
+--============================================================
+-- AIM LOOP (gốc)
+--============================================================
+RunService.RenderStepped:Connect(function()
+    if not AimbotEnabled and not Following then targetPart = nil; return end
+    if not Config.AutoLock and not aiming and not Following then targetPart = nil; return end
+
+    local now = tick()
+    if now - lastRetarget >= Config.RetargetTime then
+        lastRetarget = now
+        targetPart = getBestTarget()
+    end
+    if not targetPart or not targetPart.Parent then
+        targetPart = getBestTarget()
+        lastRetarget = now
+    end
+    if not targetPart or not targetPart.Parent then return end
+    if not isVisible(targetPart) then targetPart = nil; return end
+
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local screenPos, onScreen = cam:WorldToViewportPoint(targetPart.Position)
+    if not onScreen then return end
+
+    local mouse = UserInputService:GetMouseLocation()
+    local dx = screenPos.X - mouse.X
+    local dy = screenPos.Y - mouse.Y
+    local moveX = dx * Config.AimSpeed
+    local moveY = dy * Config.AimSpeed
+
+    if hasMouseMoveRel then
+        mousemoverel(moveX, moveY)
+    elseif hasMouseMoveAbs then
+        mousemoveabs(mouse.X + moveX, mouse.Y + moveY)
+    end
+end)
+
+--============================================================
+-- NOCLIP
+--============================================================
+local function enableNoclip()
+    if noclipConn then return end
+    noclipConn = RunService.Stepped:Connect(function()
+        if not Config.Noclip then return end
+        local char = localPlayer.Character
+        if not char then return end
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+    end)
+    print("[NOCLIP] ON")
+end
+
+local function disableNoclip()
+    if noclipConn then noclipConn:Disconnect() noclipConn = nil end
+    local char = localPlayer.Character
+    if char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = true
+            end
+        end
+    end
+    print("[NOCLIP] OFF")
+end
+
+--============================================================
+-- ALIGN
+--============================================================
+local function cleanupAlign()
+    if alignPos then alignPos:Destroy() alignPos = nil end
+    if alignOri then alignOri:Destroy() alignOri = nil end
+    if alignAttachment then alignAttachment:Destroy() alignAttachment = nil end
+end
+
+local function setupAlign()
+    cleanupAlign()
+    local char = localPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not root then return false end
+
+    alignAttachment = Instance.new("Attachment")
+    alignAttachment.Name = "BehindAnchor"
+    alignAttachment.Parent = root
+
+    alignPos = Instance.new("AlignPosition")
+    alignPos.Name = "BehindAlignPos"
+    alignPos.Mode = Enum.PositionAlignmentMode.OneAttachment
+    alignPos.Attachment0 = alignAttachment
+    alignPos.MaxForce = Config.MaxForce
+    alignPos.MaxVelocity = Config.MaxVelocity
+    alignPos.Responsiveness = Config.Responsiveness
+    alignPos.ApplyAtCenterOfMass = false
+    alignPos.Position = root.Position
+    alignPos.Parent = root
+
+    alignOri = Instance.new("AlignOrientation")
+    alignOri.Name = "BehindAlignOri"
+    alignOri.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    alignOri.Attachment0 = alignAttachment
+    alignOri.MaxTorque = 1e6
+    alignOri.MaxAngularVelocity = 1e6
+    alignOri.Responsiveness = Config.Responsiveness
+    alignOri.CFrame = root.CFrame
+    alignOri.Parent = root
+
+    return true
+end
+
+--============================================================
+-- LAO SAU LƯNG
+--============================================================
+local function startFollowing()
+    if Following then return end
+    local model, part = findNearestToMouse()
+    if not model then
+        print("[E] Không có target gần chuột! Không bật E.")
+        return false
+    end
+
+    lockedTargetModel = model
+    Following = true
+    AimbotEnabled = true
+
+    if not setupAlign() then
+        print("[E] Không setup được align!")
+        Following = false
+        AimbotEnabled = false
+        return false
+    end
+
+    enableNoclip()
+    print("[E] ON — aim + lao sau lưng:", model.Name)
+
+    followConn = RunService.Heartbeat:Connect(function()
+        if not Following then return end
+        if not lockedTargetModel or not lockedTargetModel.Parent then
+            stopFollowing()
+            return
+        end
+        local tRoot = lockedTargetModel:FindFirstChild("HumanoidRootPart")
+        local hum = lockedTargetModel:FindFirstChildOfClass("Humanoid")
+        if not tRoot or not hum or hum.Health <= 0 then
+            print("[E] Target chết — dừng")
+            stopFollowing()
+            return
+        end
+        if not alignPos or not alignOri then return end
+
+        local backDir = -tRoot.CFrame.LookVector
+        backDir = Vector3.new(backDir.X, 0, backDir.Z)
+        if backDir.Magnitude < 1e-3 then
+            backDir = Vector3.new(0, 0, 1)
+        else
+            backDir = backDir.Unit
+        end
+
+        local targetPos = tRoot.Position
+            + backDir * Config.BehindDistance
+            + Vector3.new(0, Config.BehindHeight, 0)
+
+        alignPos.Position = targetPos
+        alignOri.CFrame = CFrame.lookAt(targetPos, targetPos + tRoot.CFrame.LookVector)
+    end)
+    return true
+end
+
+function stopFollowing()
+    if not Following then return end
+    Following = false
+    AimbotEnabled = false
+    if followConn then followConn:Disconnect() followConn = nil end
+    cleanupAlign()
+    disableNoclip()
+    lockedTargetModel = nil
+    print("[E] OFF")
+end
+
+--============================================================
+-- ESP (FIX — tự phục hồi khi mất)
+--============================================================
+local activeHighlights = {}
+
+local function ensureHighlight(model, isBot)
+    local tag = isBot and "BotHighlight" or "PlayerHighlight"
+    local existing = model:FindFirstChild(tag)
+    if existing and existing:IsA("Highlight") then
+        existing.Adornee = model
+        existing.Enabled = true
+        return existing
+    end
+    local hl = Instance.new("Highlight")
+    hl.Name = tag
+    hl.FillColor = isBot and BOT_FILL or PLAYER_FILL
+    hl.OutlineColor = isBot and BOT_OUTLINE or PLAYER_OUTLINE
+    hl.FillTransparency = FILL_TRANSPARENCY
+    hl.OutlineTransparency = OUTLINE_TRANSPARENCY
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = model
+    hl.Enabled = true
+    hl.Parent = PlayerGui
+    return hl
+end
+
+local function removeHighlightFor(model)
+    for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
+        local h = model:FindFirstChild(tag)
+        if h then h:Destroy() end
+    end
+end
+
+local function clearAllHighlights()
+    for model, _ in pairs(activeHighlights) do
+        if model and model.Parent then removeHighlightFor(model) end
+    end
+    activeHighlights = {}
+end
+
+local function updateESP()
+    if not espenabled then
+        if next(activeHighlights) ~= nil then clearAllHighlights() end
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local origin = cam.CFrame.Position
+    local range = Config.ESPRange
+    local visible = {}
+
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= localPlayer and v.Character and not BlacklistPlayers[v] then
+            local root = v.Character:FindFirstChild("HumanoidRootPart")
+            local hum = v.Character:FindFirstChildOfClass("Humanoid")
+            if root and hum and hum.Health > 0 and (root.Position - origin).Magnitude <= range then
+                visible[v.Character] = false
+            end
+        end
+    end
+    for _, model in ipairs(getBots()) do
+        if not BlacklistBots[model] then
+            local root = model:FindFirstChild("HumanoidRootPart")
+            if root and (root.Position - origin).Magnitude <= range then
+                visible[model] = true
+            end
+        end
+    end
+
+    for model, _ in pairs(activeHighlights) do
+        if not visible[model] or not model.Parent or isBlacklisted(model) then
+            removeHighlightFor(model)
+            activeHighlights[model] = nil
+        end
+    end
+
+    for model, isBot in pairs(visible) do
+        local hl = activeHighlights[model]
+        if not hl or not hl.Parent or hl.Adornee ~= model or not hl.Enabled then
+            local newHl = ensureHighlight(model, isBot)
+            activeHighlights[model] = newHl
+        end
+    end
+end
+
+local espAccum = 0
+RunService.Heartbeat:Connect(function(dt)
+    espAccum += dt
+    if espAccum < Config.ESPUpdateRate then return end
+    espAccum = 0
+    updateESP()
+end)
+
+Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function(character)
+        task.wait(0.1)
+        if BlacklistPlayers[player] and character then
+            removeHighlightFor(character)
+            activeHighlights[character] = nil
+        end
+        updateESP()
+    end)
+end)
+for _, player in ipairs(Players:GetPlayers()) do
+    player.CharacterAdded:Connect(function(character)
+        task.wait(0.1)
+        if BlacklistPlayers[player] and character then
+            removeHighlightFor(character)
+            activeHighlights[character] = nil
+        end
+        updateESP()
+    end)
+end
+
+-- FIX ESP MẤT KHI CHẾT: khi chính bạn respawn → clear cache + update lại
+localPlayer.CharacterAdded:Connect(function(character)
+    task.wait(0.5)
+    activeHighlights = {}
+    updateESP()
+end)
+
+-- FIX: ScreenGui bị xoá (khi chết) → dọn cache
+PlayerGui.ChildRemoved:Connect(function(child)
+    if child.Name == "LongBeo_AimlockESP" then
+        activeHighlights = {}
+        task.wait(0.3)
+        if PlayerGui:FindFirstChild("LongBeo_AimlockESP") then
+            updateESP()
+        end
+    end
+end)
+
+--============================================================
+-- GUI
+--============================================================
+if PlayerGui:FindFirstChild("LongBeo_AimlockESP") then
+    PlayerGui.LongBeo_AimlockESP:Destroy()
+end
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "LongBeo_AimlockESP"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = PlayerGui
+
+local MainColor = Color3.fromRGB(104, 95, 233)
+
+local function makeDraggable(obj)
+    local dragging, dragStart, startPos
+    obj.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging, dragStart, startPos = true, input.Position, obj.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            local d = input.Position - dragStart
+            obj.Position = UDim2.new(
+                startPos.X.Scale, startPos.X.Offset + d.X,
+                startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    obj.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end)
+end
+
+local Main = Instance.new("Frame", ScreenGui)
+Main.Size = UDim2.new(0, 280, 0, 520)
+Main.Position = UDim2.new(0, 20, 0.5, -260)
+Main.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+Main.BorderSizePixel = 0
+Main.Visible = false
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", Main).Color = MainColor
+makeDraggable(Main)
+
+local Title = Instance.new("TextLabel", Main)
+Title.Size = UDim2.new(1, 0, 0, 34)
+Title.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+Title.BorderSizePixel = 0
+Title.Text = "  AIMLOCK + ESP (E = AIM + LAO)"
+Title.TextColor3 = MainColor
+Title.Font = Enum.Font.GothamBold
+Title.TextSize = 14
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Instance.new("UICorner", Title).CornerRadius = UDim.new(0, 10)
+
+local CloseBtn = Instance.new("TextButton", Title)
+CloseBtn.Size = UDim2.new(0, 28, 0, 28)
+CloseBtn.Position = UDim2.new(1, -32, 0, 3)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.new(1, 1, 1)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.BorderSizePixel = 0
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+local Page = Instance.new("ScrollingFrame", Main)
+Page.Size = UDim2.new(1, -20, 1, -50)
+Page.Position = UDim2.new(0, 10, 0, 40)
+Page.BackgroundTransparency = 1
+Page.BorderSizePixel = 0
+Page.ScrollBarThickness = 3
+Page.ScrollBarImageColor3 = MainColor
+Page.CanvasSize = UDim2.new(0, 0, 0, 720)
+Instance.new("UIListLayout", Page).Padding = UDim.new(0, 6)
+
+--============================================================
+-- BLACKLIST PANEL
+--============================================================
+local BlacklistPanel = Instance.new("Frame", ScreenGui)
+BlacklistPanel.Size = UDim2.new(0, 280, 0, 360)
+BlacklistPanel.Position = UDim2.new(0, 320, 0.5, -180)
+BlacklistPanel.BackgroundColor3 = Color3.fromRGB(20, 20, 28)
+BlacklistPanel.BorderSizePixel = 0
+BlacklistPanel.Visible = false
+Instance.new("UICorner", BlacklistPanel).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", BlacklistPanel).Color = Color3.fromRGB(0, 200, 100)
+makeDraggable(BlacklistPanel)
+
+local BLTitle = Instance.new("TextLabel", BlacklistPanel)
+BLTitle.Size = UDim2.new(1, 0, 0, 34)
+BLTitle.BackgroundColor3 = Color3.fromRGB(20, 40, 30)
+BLTitle.BorderSizePixel = 0
+BLTitle.Text = "  BLACKLIST"
+BLTitle.TextColor3 = Color3.fromRGB(0, 220, 120)
+BLTitle.Font = Enum.Font.GothamBold
+BLTitle.TextSize = 13
+BLTitle.TextXAlignment = Enum.TextXAlignment.Left
+Instance.new("UICorner", BLTitle).CornerRadius = UDim.new(0, 10)
+
+local BLClearAll = Instance.new("TextButton", BLTitle)
+BLClearAll.Size = UDim2.new(0, 74, 0, 24)
+BLClearAll.Position = UDim2.new(1, -110, 0, 5)
+BLClearAll.BackgroundColor3 = Color3.fromRGB(180, 60, 60)
+BLClearAll.Text = "BỎ TẤT CẢ"
+BLClearAll.TextColor3 = Color3.new(1, 1, 1)
+BLClearAll.Font = Enum.Font.GothamBold
+BLClearAll.TextSize = 10
+BLClearAll.BorderSizePixel = 0
+Instance.new("UICorner", BLClearAll).CornerRadius = UDim.new(0, 6)
+
+local BLClose = Instance.new("TextButton", BLTitle)
+BLClose.Size = UDim2.new(0, 28, 0, 28)
+BLClose.Position = UDim2.new(1, -32, 0, 3)
+BLClose.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+BLClose.Text = "X"
+BLClose.TextColor3 = Color3.new(1, 1, 1)
+BLClose.Font = Enum.Font.GothamBold
+BLClose.BorderSizePixel = 0
+Instance.new("UICorner", BLClose).CornerRadius = UDim.new(0, 6)
+
+local BLPage = Instance.new("ScrollingFrame", BlacklistPanel)
+BLPage.Size = UDim2.new(1, -20, 1, -50)
+BLPage.Position = UDim2.new(0, 10, 0, 40)
+BLPage.BackgroundTransparency = 1
+BLPage.BorderSizePixel = 0
+BLPage.ScrollBarThickness = 3
+BLPage.ScrollBarImageColor3 = Color3.fromRGB(0, 200, 100)
+BLPage.CanvasSize = UDim2.new(0, 0, 0, 0)
+BLPage.AutomaticCanvasSize = Enum.AutomaticSize.Y
+Instance.new("UIListLayout", BLPage).Padding = UDim.new(0, 6)
+
+local function getDisplayName(model)
+    local plr = Players:GetPlayerFromCharacter(model)
+    if plr then return plr.Name end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if hum and hum.DisplayName ~= "" then return hum.DisplayName end
+    return model.Name
+end
+
+local function refreshBlacklistUI()
+    for _, c in ipairs(BLPage:GetChildren()) do
+        if c:IsA("TextButton") or c:IsA("Frame") then c:Destroy() end
+    end
+    local function addRow(displayName, onRemove)
+        local row = Instance.new("Frame", BLPage)
+        row.Size = UDim2.new(1, 0, 0, 34)
+        row.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+        row.BorderSizePixel = 0
+        Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+        local nameLbl = Instance.new("TextLabel", row)
+        nameLbl.Size = UDim2.new(1, -70, 1, 0)
+        nameLbl.Position = UDim2.new(0, 8, 0, 0)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Text = displayName
+        nameLbl.TextColor3 = Color3.new(1, 1, 1)
+        nameLbl.Font = Enum.Font.GothamMedium
+        nameLbl.TextSize = 12
+        nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local removeBtn = Instance.new("TextButton", row)
+        removeBtn.Size = UDim2.new(0, 54, 0, 24)
+        removeBtn.Position = UDim2.new(1, -60, 0.5, -12)
+        removeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+        removeBtn.Text = "Bỏ"
+        removeBtn.TextColor3 = Color3.new(1, 1, 1)
+        removeBtn.Font = Enum.Font.GothamBold
+        removeBtn.TextSize = 11
+        removeBtn.BorderSizePixel = 0
+        Instance.new("UICorner", removeBtn).CornerRadius = UDim.new(0, 6)
+        removeBtn.MouseButton1Click:Connect(function()
+            onRemove()
+            refreshBlacklistUI()
+            updateESP()
+        end)
+    end
+
+    local count = 0
+    for plr, _ in pairs(BlacklistPlayers) do
+        count += 1
+        addRow("[P] " .. plr.Name, function() BlacklistPlayers[plr] = nil end)
+    end
+    for model, _ in pairs(BlacklistBots) do
+        count += 1
+        local name = getDisplayName(model)
+        addRow("[B] " .. name, function() BlacklistBots[model] = nil end)
+    end
+
+    if count == 0 then
+        local empty = Instance.new("TextLabel", BLPage)
+        empty.Size = UDim2.new(1, 0, 0, 40)
+        empty.BackgroundTransparency = 1
+        empty.Text = "  (Trống — lia chuột + ấn J để loại)"
+        empty.TextColor3 = Color3.fromRGB(150, 150, 160)
+        empty.Font = Enum.Font.Gotham
+        empty.TextSize = 11
+        empty.TextXAlignment = Enum.TextXAlignment.Left
+    end
+end
+
+BLClearAll.MouseButton1Click:Connect(function()
+    BlacklistPlayers = {}
+    BlacklistBots = {}
+    refreshBlacklistUI()
+    updateESP()
+end)
+BLClose.MouseButton1Click:Connect(function() BlacklistPanel.Visible = false end)
+
+--============================================================
+-- MENU VISIBILITY
+--============================================================
+local savedMouseBehavior, savedMouseIcon
+local function setMenuVisible(visible)
+    Main.Visible = visible
+    if visible then
+        savedMouseBehavior = UserInputService.MouseBehavior
+        savedMouseIcon = UserInputService.MouseIconEnabled
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        UserInputService.MouseIconEnabled = true
+    else
+        if savedMouseBehavior then UserInputService.MouseBehavior = savedMouseBehavior end
+        if savedMouseIcon ~= nil then UserInputService.MouseIconEnabled = savedMouseIcon end
+    end
+end
+
+--============================================================
+-- TOGGLE + SLIDER
+--============================================================
+local function updateAllUI()
+    for _, ref in ipairs(uiRefs.toggles) do
+        if ref and ref.refresh then ref.refresh() end
+    end
+    if uiRefs.refreshAimKey then uiRefs.refreshAimKey() end
+end
+
+local function createToggle(name, configKey)
+    local btn = Instance.new("TextButton", Page)
+    btn.Size = UDim2.new(1, 0, 0, 34)
+    btn.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    btn.BorderSizePixel = 0
+    btn.Font = Enum.Font.GothamMedium
+    btn.TextSize = 13
+    btn.TextColor3 = Color3.new(1, 1, 1)
+    btn.Text = "  " .. name
+    btn.TextXAlignment = Enum.TextXAlignment.Left
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+    local ind = Instance.new("Frame", btn)
+    ind.Size = UDim2.new(0, 36, 0, 18)
+    ind.Position = UDim2.new(1, -46, 0.5, -9)
+    ind.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+    ind.BorderSizePixel = 0
+    Instance.new("UICorner", ind).CornerRadius = UDim.new(1, 0)
+
+    local knob = Instance.new("Frame", ind)
+    knob.Size = UDim2.new(0, 14, 0, 14)
+    knob.Position = UDim2.new(0, 2, 0.5, -7)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+    local function refresh()
+        local on = false
+        if configKey == "espenabled" then on = espenabled
+        elseif configKey == "AimbotEnabled" then on = AimbotEnabled
+        elseif configKey == "Following" then on = Following
+        elseif configKey == "PriorityPlayer" then on = Config.PriorityPlayer
+        elseif configKey == "AutoLock" then on = Config.AutoLock
+        elseif configKey == "Noclip" then on = Config.Noclip
+        end
+        ind.BackgroundColor3 = on and MainColor or Color3.fromRGB(60, 60, 70)
+        knob.Position = on and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
+    end
+
+    table.insert(uiRefs.toggles, {key = configKey, refresh = refresh})
+    refresh()
+
+    btn.MouseButton1Click:Connect(function()
+        if configKey == "espenabled" then
+            espenabled = not espenabled
+            if not espenabled then clearAllHighlights() end
+        elseif configKey == "AimbotEnabled" then
+            AimbotEnabled = not AimbotEnabled
+        elseif configKey == "Following" then
+            if Following then stopFollowing() else startFollowing() end
+        elseif configKey == "PriorityPlayer" then
+            Config.PriorityPlayer = not Config.PriorityPlayer
+        elseif configKey == "AutoLock" then
+            Config.AutoLock = not Config.AutoLock
+        elseif configKey == "Noclip" then
+            Config.Noclip = not Config.Noclip
+            if Config.Noclip and Following then enableNoclip()
+            elseif not Config.Noclip then disableNoclip() end
+        end
+        refresh()
+    end)
+    return btn
+end
+
+local function createSlider(name, minV, maxV, defV, callback)
+    local frame = Instance.new("Frame", Page)
+    frame.Size = UDim2.new(1, 0, 0, 48)
+    frame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    frame.BorderSizePixel = 0
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+
+    local lbl = Instance.new("TextLabel", frame)
+    lbl.Size = UDim2.new(1, -12, 0, 20)
+    lbl.Position = UDim2.new(0, 6, 0, 2)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = Color3.new(1, 1, 1)
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Text = "  " .. name
+
+    local bar = Instance.new("Frame", frame)
+    bar.Size = UDim2.new(1, -16, 0, 6)
+    bar.Position = UDim2.new(0, 8, 0, 34)
+    bar.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+    bar.BorderSizePixel = 0
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame", bar)
+    fill.Size = UDim2.new((defV - minV) / (maxV - minV), 0, 1, 0)
+    fill.BackgroundColor3 = MainColor
+    fill.BorderSizePixel = 0
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local function setVal(relX)
+        local rel = math.clamp(relX, 0, 1)
+        local val = minV + (maxV - minV) * rel
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        if maxV > 10 then
+            lbl.Text = "  " .. name .. "  " .. math.floor(val)
+        else
+            lbl.Text = "  " .. name .. "  " .. string.format("%.2f", val)
+        end
+        callback(val)
+    end
+
+    bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            local rel = (input.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X
+            setVal(rel)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            local rel = (input.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X
+            setVal(rel)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+    setVal((defV - minV) / (maxV - minV))
+end
+
+--============================================================
+-- TẠO UI
+--============================================================
+createToggle("AIM + LAO SAU LƯNG (E)", "Following")
+createToggle("NOCLIP", "Noclip")
+createToggle("ESP (B)", "espenabled")
+createToggle("Ưu tiên Player hơn Bot", "PriorityPlayer")
+
+local AimKeyButton = Instance.new("TextButton", Page)
+AimKeyButton.Size = UDim2.new(1, 0, 0, 34)
+AimKeyButton.BackgroundColor3 = Color3.fromRGB(40, 30, 60)
+AimKeyButton.BorderSizePixel = 0
+AimKeyButton.Font = Enum.Font.GothamBold
+AimKeyButton.TextSize = 12
+AimKeyButton.TextColor3 = MainColor
+AimKeyButton.TextXAlignment = Enum.TextXAlignment.Left
+AimKeyButton.Text = "  PHÍM AIM (H): CHUỘT TRÁI"
+Instance.new("UICorner", AimKeyButton).CornerRadius = UDim.new(0, 6)
+
+local function refreshAimKey()
+    if Config.AimKey == Enum.UserInputType.MouseButton1 then
+        AimKeyButton.Text = "  PHÍM AIM (H): CHUỘT TRÁI"
+    else
+        AimKeyButton.Text = "  PHÍM AIM (H): CHUỘT PHẢI"
+    end
+end
+uiRefs.refreshAimKey = refreshAimKey
+refreshAimKey()
+
+AimKeyButton.MouseButton1Click:Connect(function()
+    if Config.AimKey == Enum.UserInputType.MouseButton1 then
+        Config.AimKey = Enum.UserInputType.MouseButton2
+    else
+        Config.AimKey = Enum.UserInputType.MouseButton1
+    end
+    refreshAimKey()
+end)
+
+createSlider("AIM SPEED", 0.03, 0.6, Config.AimSpeed, function(v) Config.AimSpeed = v end)
+createSlider("FOV", 30, 2000, Config.FOV, function(v) Config.FOV = v end)
+createSlider("ESP RANGE", 50, 1000, Config.ESPRange, function(v) Config.ESPRange = v end)
+createSlider("RETARGET (s)", 0.05, 1.0, Config.RetargetTime, function(v) Config.RetargetTime = v end)
+createSlider("BEHIND DIST (studs)", 2, 30, Config.BehindDistance, function(v) Config.BehindDistance = v end)
+createSlider("BEHIND HEIGHT (studs)", -5, 15, Config.BehindHeight, function(v) Config.BehindHeight = v end)
+createSlider("MAX VELOCITY (lao)", 100, 3000, Config.MaxVelocity, function(v) Config.MaxVelocity = v end)
+
+local OpenBLBtn = Instance.new("TextButton", Page)
+OpenBLBtn.Size = UDim2.new(1, 0, 0, 34)
+OpenBLBtn.BackgroundColor3 = Color3.fromRGB(20, 50, 35)
+OpenBLBtn.BorderSizePixel = 0
+OpenBLBtn.Font = Enum.Font.GothamBold
+OpenBLBtn.TextSize = 12
+OpenBLBtn.TextColor3 = Color3.fromRGB(0, 220, 120)
+OpenBLBtn.TextXAlignment = Enum.TextXAlignment.Left
+OpenBLBtn.Text = "  MỞ BLACKLIST (L)"
+Instance.new("UICorner", OpenBLBtn).CornerRadius = UDim.new(0, 6)
+OpenBLBtn.MouseButton1Click:Connect(function()
+    BlacklistPanel.Visible = not BlacklistPanel.Visible
+    if BlacklistPanel.Visible then refreshBlacklistUI() end
+end)
+
+local HelpBox = Instance.new("TextLabel", Page)
+HelpBox.Size = UDim2.new(1, 0, 0, 140)
+HelpBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+HelpBox.BorderSizePixel = 0
+HelpBox.Text = "  [E] Aim + Lao sau lưng người gần chuột\n  [B] ESP  [T] Menu  [L] Blacklist\n  [H] Đổi phím aim  [J] Loại người dưới chuột\n  E = aim luôn, ghim target đến khi tắt"
+HelpBox.TextColor3 = Color3.fromRGB(180, 180, 180)
+HelpBox.Font = Enum.Font.Gotham
+HelpBox.TextSize = 11
+HelpBox.TextXAlignment = Enum.TextXAlignment.Left
+HelpBox.TextYAlignment = Enum.TextYAlignment.Top
+Instance.new("UICorner", HelpBox).CornerRadius = UDim.new(0, 6)
+
+CloseBtn.MouseButton1Click:Connect(function() setMenuVisible(false) end)
+
+--============================================================
+-- CHẶN INPUT GAME KHI MENU MỞ
+--============================================================
+local HIGH_PRIORITY = 2147483647
+local GAME_KEYS = {
+    Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
+    Enum.KeyCode.E, Enum.KeyCode.R, Enum.KeyCode.F,
+    Enum.KeyCode.Space, Enum.KeyCode.LeftShift, Enum.KeyCode.LeftControl,
+    Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three,
+    Enum.KeyCode.Four, Enum.KeyCode.Five, Enum.KeyCode.Six,
+    Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine,
+    Enum.KeyCode.Zero,
+    Enum.KeyCode.Up, Enum.KeyCode.Down, Enum.KeyCode.Left, Enum.KeyCode.Right,
+    Enum.KeyCode.Tab,
+}
+local function blockGameHandler()
+    if Main and Main.Visible then return Enum.ContextActionResult.Sink end
+    return Enum.ContextActionResult.Pass
+end
+for _, key in ipairs(GAME_KEYS) do
+    ContextActionService:BindActionAtPriority(
+        "BlockGame_" .. key.Name, blockGameHandler, false, HIGH_PRIORITY, key)
+end
+ContextActionService:BindActionAtPriority("BlockMouse1", blockGameHandler, false, HIGH_PRIORITY, Enum.UserInputType.MouseButton1)
+ContextActionService:BindActionAtPriority("BlockMouse2", blockGameHandler, false, HIGH_PRIORITY, Enum.UserInputType.MouseButton2)
+
+--============================================================
+-- PHÍM TẮT
+--============================================================
+local function handleScriptKey(actionName, inputState, inputObject)
+    if inputState == Enum.UserInputState.Begin then
+        local key = inputObject.KeyCode
+
+        if key == Enum.KeyCode.B then
+            espenabled = not espenabled
+            if not espenabled then clearAllHighlights() end
+            updateAllUI()
+        elseif key == Enum.KeyCode.H then
+            if Config.AimKey == Enum.UserInputType.MouseButton1 then
+                Config.AimKey = Enum.UserInputType.MouseButton2
+            else
+                Config.AimKey = Enum.UserInputType.MouseButton1
+            end
+            updateAllUI()
+            aiming = false
+        elseif key == Enum.KeyCode.J then
+            local model = getModelUnderMouse()
+            if model then
+                local plr = Players:GetPlayerFromCharacter(model)
+                if plr then
+                    if BlacklistPlayers[plr] then BlacklistPlayers[plr] = nil
+                    else BlacklistPlayers[plr] = true end
+                else
+                    if BlacklistBots[model] then BlacklistBots[model] = nil
+                    else BlacklistBots[model] = true end
+                end
+                removeHighlightFor(model)
+                activeHighlights[model] = nil
+                if targetPart and targetPart:FindFirstAncestorOfClass("Model") == model then
+                    targetPart = nil
+                end
+                if BlacklistPanel.Visible then refreshBlacklistUI() end
+            end
+        elseif key == Enum.KeyCode.L then
+            BlacklistPanel.Visible = not BlacklistPanel.Visible
+            if BlacklistPanel.Visible then refreshBlacklistUI() end
+        elseif key == Enum.KeyCode.E then
+            if Following then stopFollowing() else startFollowing() end
+            updateAllUI()
+        end
+    end
+    if Main and Main.Visible then return Enum.ContextActionResult.Sink end
+    return Enum.ContextActionResult.Pass
+end
+
+for _, key in ipairs({Enum.KeyCode.B, Enum.KeyCode.H, Enum.KeyCode.J, Enum.KeyCode.L, Enum.KeyCode.E}) do
+    ContextActionService:BindActionAtPriority(
+        "ScriptKey_" .. key.Name, handleScriptKey, false, HIGH_PRIORITY, key)
+end
+
+local function handleMenuKey(actionName, inputState)
+    if inputState == Enum.UserInputState.Begin then
+        setMenuVisible(not Main.Visible)
+    end
+    return Enum.ContextActionResult.Pass
+end
+ContextActionService:BindActionAtPriority("ScriptKey_T", handleMenuKey, false, HIGH_PRIORITY, Enum.KeyCode.T)
+
+--============================================================
+-- INPUT CHUỘT AIM
+--============================================================
+UserInputService.InputBegan:Connect(function(input, isProcessed)
+    if isProcessed then return end
+    if not Main.Visible and input.UserInputType == Config.AimKey then
+        aiming = true
+    end
+end)
+UserInputService.InputEnded:Connect(function(input, isProcessed)
+    if isProcessed then return end
+    if input.UserInputType == Config.AimKey then
+        aiming = false
+    end
+end)
+
+print("═══════════════════════════════════════════════")
+print("  AIMLOCK + ESP - LONG BÉO (E = AIM + LAO)")
+print("  [E] Aim + Lao sau lưng người gần chuột + Noclip")
+print("  [B] ESP  [T] Menu  [H] Đổi phím aim  [J] Loại  [L] Blacklist")
+print("═══════════════════════════════════════════════")
