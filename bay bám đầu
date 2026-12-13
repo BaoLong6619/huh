@@ -38,7 +38,7 @@ local Config = {
 
     BehindDistance  = 10,
     SideDistance    = 6,
-    BehindHeight    = 0,
+    BehindHeight    = 10,
     MaxVelocity     = 1000,
     Responsiveness  = 200,
     MaxForce        = 1e6,
