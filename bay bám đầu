@@ -1,12 +1,12 @@
 --[[
-    AIMLOCK + ESP - LONG BÉO (E = AIM + LAO)
-    - [E] Bật/tắt: AIM ngay + LAO sau lưng người GẦN CHUỘT NHẤT + NOCLIP
-    - [B] Bật/tắt ESP
-    - [T] Ẩn/hiện menu
-    - [H] Đổi phím aim: Chuột TRÁI ↔ Chuột PHẢI
-    - [J] Loại người dưới chuột khỏi aim + ESP (ấn lại để bỏ)
-    - [L] Mở/đóng BLACKLIST
-    - BLACKLIST theo PLAYER -> không mất khi reset / qua màn
+    AIMLOCK + ESP - LONG BÉO (E = AIM + LAO CHÉO KHÔNG TRUNG)
+    - Fix ESP hiển thị vĩnh viễn (kể cả khi mình chết / địch respawn)
+    - [E] Aim + Lao ra sau lưng, lệch sang bên VÀ chúc xuống dưới
+    - [B] ESP
+    - [T] Menu
+    - [H] Đổi phím aim
+    - [J] Blacklist
+    - [L] Blacklist Panel
 ]]
 
 local Players = game:GetService("Players")
@@ -36,8 +36,9 @@ local Config = {
     AimKey          = Enum.UserInputType.MouseButton1,
     AutoLock        = true,
 
-    BehindDistance  = 10,
-    BehindHeight    = 0,
+    BehindDistance  = 10,  -- Khoảng cách xa
+    SideDistance    = 6,   -- Khoảng cách lệch sang bên
+    BehindHeight    = 0,   -- Độ cao cơ bản
     MaxVelocity     = 1000,
     Responsiveness  = 200,
     MaxForce        = 1e6,
@@ -74,8 +75,6 @@ end
 local uiRefs = { toggles = {} }
 local hasMouseMoveRel = (type(mousemoverel) == "function")
 local hasMouseMoveAbs = (type(mousemoveabs) == "function")
-print("[AIMLOCK] mousemoverel:", hasMouseMoveRel and "OK" or "NIL")
-print("[AIMLOCK] mousemoveabs:", hasMouseMoveAbs and "OK" or "NIL")
 
 --============================================================
 -- BOT DETECTION
@@ -332,7 +331,6 @@ local function enableNoclip()
             end
         end
     end)
-    print("[NOCLIP] ON")
 end
 
 local function disableNoclip()
@@ -345,7 +343,6 @@ local function disableNoclip()
             end
         end
     end
-    print("[NOCLIP] OFF")
 end
 
 --============================================================
@@ -392,7 +389,7 @@ local function setupAlign()
 end
 
 --============================================================
--- LAO SAU LƯNG
+-- LAO SAU LƯNG NGHIÊNG (Tính theo Camera)
 --============================================================
 local function startFollowing()
     if Following then return end
@@ -407,14 +404,13 @@ local function startFollowing()
     AimbotEnabled = true
 
     if not setupAlign() then
-        print("[E] Không setup được align!")
         Following = false
         AimbotEnabled = false
         return false
     end
 
     enableNoclip()
-    print("[E] ON — aim + lao sau lưng:", model.Name)
+    print("[E] ON — aim + lao nghiêng:", model.Name)
 
     followConn = RunService.Heartbeat:Connect(function()
         if not Following then return end
@@ -425,26 +421,44 @@ local function startFollowing()
         local tRoot = lockedTargetModel:FindFirstChild("HumanoidRootPart")
         local hum = lockedTargetModel:FindFirstChildOfClass("Humanoid")
         if not tRoot or not hum or hum.Health <= 0 then
-            print("[E] Target chết — dừng")
             stopFollowing()
             return
         end
         if not alignPos or not alignOri then return end
 
+        -- Tính hướng Camera để tạo độ nghiêng theo hướng nhìn của mình
+        local camLook = camera.CFrame.LookVector
+        local camRight = camera.CFrame.RightVector
+
+        -- Bỏ trục Y của Camera để lấy hướng ngang
+        local flatCamLook = Vector3.new(camLook.X, 0, camLook.Z)
+        if flatCamLook.Magnitude > 1e-3 then flatCamLook = flatCamLook.Unit else flatCamLook = Vector3.new(0, 0, -1) end
+
+        -- Hướng lưng của địch
         local backDir = -tRoot.CFrame.LookVector
         backDir = Vector3.new(backDir.X, 0, backDir.Z)
-        if backDir.Magnitude < 1e-3 then
-            backDir = Vector3.new(0, 0, 1)
-        else
-            backDir = backDir.Unit
-        end
+        if backDir.Magnitude < 1e-3 then backDir = Vector3.new(0, 0, 1) else backDir = backDir.Unit end
 
-        local targetPos = tRoot.Position
-            + backDir * Config.BehindDistance
-            + Vector3.new(0, Config.BehindHeight, 0)
+        -- Hướng lệch sang bên của địch
+        local rightDir = tRoot.CFrame.LookVector:Cross(Vector3.new(0, 1, 0))
+        rightDir = Vector3.new(rightDir.X, 0, rightDir.Z)
+        if rightDir.Magnitude < 1e-3 then rightDir = Vector3.new(1, 0, 0) else rightDir = rightDir.Unit end
 
+        -- Vị trí cơ bản: sau lưng + lệch bên
+        local basePos = tRoot.Position + (backDir * Config.BehindDistance) + (rightDir * Config.SideDistance)
+        
+        -- TÍNH ĐỘ CAO DỰA VÀO GÓC NHÌN XUỐNG CỦA MÌNH:
+        -- Nếu cam nhìn xuống (Y âm) -> mình bay lên cao tương ứng
+        -- Nếu cam nhìn lên (Y dương) -> mình bay thấp xuống tương ứng
+        local pitchOffset = -camLook.Y * (Config.BehindDistance * 0.8) 
+        
+        local targetPos = basePos + Vector3.new(0, Config.BehindHeight + pitchOffset, 0)
+
+        -- Di chuyển tới vị trí đó
         alignPos.Position = targetPos
-        alignOri.CFrame = CFrame.lookAt(targetPos, targetPos + tRoot.CFrame.LookVector)
+        
+        -- Luôn nhìn về phía địch
+        alignOri.CFrame = CFrame.lookAt(targetPos, tRoot.Position)
     end)
     return true
 end
@@ -461,14 +475,23 @@ function stopFollowing()
 end
 
 --============================================================
--- ESP (GỐC — y hệt file bạn đưa)
---============================================================
+-- ESP (FIX TRIỆT ĐỂ - PARENT VÀO CHARACTER ĐỊCH)
+-- ============================================================
+-- Việc parent Highlight vào Character của địch giúp:
+-- 1. Mình chết (PlayerGui bị xoá) -> Highlight vẫn sống vì nó nằm trong địch.
+-- 2. Địch respawn -> Character cũ bị xoá -> Highlight tự mất -> tự tạo cái mới.
+-- ============================================================
 local activeHighlights = {}
 
 local function createHighlight(model, isBot)
     local tag = isBot and "BotHighlight" or "PlayerHighlight"
     local existing = model:FindFirstChild(tag)
-    if existing then return existing end
+    if existing and existing:IsA("Highlight") then
+        existing.Adornee = model
+        existing.Enabled = true
+        return existing
+    end
+    
     local hl = Instance.new("Highlight")
     hl.Name = tag
     hl.FillColor = isBot and BOT_FILL or PLAYER_FILL
@@ -477,7 +500,8 @@ local function createHighlight(model, isBot)
     hl.OutlineTransparency = OUTLINE_TRANSPARENCY
     hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
     hl.Adornee = model
-    hl.Parent = PlayerGui
+    hl.Enabled = true
+    hl.Parent = model -- PARENT VÀO CHARACTER (Fix chính)
     return hl
 end
 
@@ -527,16 +551,22 @@ local function updateESP()
             end
         end
     end
+    
+    -- Xoá highlight cũ
     for model, _ in pairs(activeHighlights) do
         if not visible[model] or not model.Parent or isBlacklisted(model) then
             removeHighlightFor(model)
             activeHighlights[model] = nil
         end
     end
+    
+    -- Tạo hoặc phục hồi highlight
     for model, isBot in pairs(visible) do
-        if not activeHighlights[model] then
-            local hl = createHighlight(model, isBot)
-            activeHighlights[model] = hl
+        local hl = activeHighlights[model]
+        -- Update liên tục: Nếu highlight không còn, hoặc parent sai, hoặc bị tắt -> fix ngay
+        if not hl or not hl.Parent or hl.Adornee ~= model or not hl.Enabled then
+            local newHl = createHighlight(model, isBot)
+            activeHighlights[model] = newHl
         end
     end
 end
@@ -571,6 +601,17 @@ for _, player in ipairs(Players:GetPlayers()) do
         end)
     end
 end
+
+-- Cứ 0.5s dọn dẹp cache rác 1 lần để ESP luôn sạch
+task.spawn(function()
+    while task.wait(1) do
+        for model, _ in pairs(activeHighlights) do
+            if not model.Parent then
+                activeHighlights[model] = nil
+            end
+        end
+    end
+end)
 
 --============================================================
 -- GUI
@@ -982,6 +1023,7 @@ createSlider("FOV", 30, 2000, Config.FOV, function(v) Config.FOV = v end)
 createSlider("ESP RANGE", 50, 1000, Config.ESPRange, function(v) Config.ESPRange = v end)
 createSlider("RETARGET (s)", 0.05, 1.0, Config.RetargetTime, function(v) Config.RetargetTime = v end)
 createSlider("BEHIND DIST (studs)", 2, 30, Config.BehindDistance, function(v) Config.BehindDistance = v end)
+createSlider("SIDE DIST (nghiêng)", -15, 15, Config.SideDistance, function(v) Config.SideDistance = v end)
 createSlider("BEHIND HEIGHT (studs)", -5, 15, Config.BehindHeight, function(v) Config.BehindHeight = v end)
 createSlider("MAX VELOCITY (lao)", 100, 3000, Config.MaxVelocity, function(v) Config.MaxVelocity = v end)
 
@@ -1004,7 +1046,7 @@ local HelpBox = Instance.new("TextLabel", Page)
 HelpBox.Size = UDim2.new(1, 0, 0, 140)
 HelpBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
 HelpBox.BorderSizePixel = 0
-HelpBox.Text = "  [E] Aim + Lao sau lưng người gần chuột\n  [B] ESP  [T] Menu  [L] Blacklist\n  [H] Đổi phím aim  [J] Loại người dưới chuột\n  E = aim luôn, ghim target đến khi tắt"
+HelpBox.Text = "  [E] Aim + Lao chéo không trung\n  [B] ESP  [T] Menu  [L] Blacklist\n  [H] Đổi phím aim  [J] Loại người dưới chuột\n  Nhìn xuống = bay cao, nhìn lên = bay thấp"
 HelpBox.TextColor3 = Color3.fromRGB(180, 180, 180)
 HelpBox.Font = Enum.Font.Gotham
 HelpBox.TextSize = 11
@@ -1119,7 +1161,7 @@ UserInputService.InputEnded:Connect(function(input, isProcessed)
 end)
 
 print("═══════════════════════════════════════════════")
-print("  AIMLOCK + ESP - LONG BÉO (E = AIM + LAO)")
-print("  [E] Aim + Lao sau lưng người gần chuột + Noclip")
+print("  AIMLOCK + ESP - LONG BÉO (E = AIM + LAO NGHIÊNG)")
+print("  [E] Aim + Lao nghiêng + Dịch chuyển theo góc nhìn")
 print("  [B] ESP  [T] Menu  [H] Đổi phím aim  [J] Loại  [L] Blacklist")
 print("═══════════════════════════════════════════════")
