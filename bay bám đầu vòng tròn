@@ -1,0 +1,392 @@
+--[[
+    Script: Auto Target TELEPORT Circle + Dynamic Lock-on + ESP Toggle
+    - KHÔNG GUI/menu
+    - Target ĐỘNG: gần nhân vật + gần chuột nhất (tự nhảy khi điều kiện đổi)
+    - Ấn E: BẬT/TẮT teleport vòng tròn quanh đầu target (khoá trục Y)
+    - Lock-on: ghim camera nhìn chính xác vào đầu target, cam vẫn free-look
+    - Ấn B: bật/tắt ESP (highlight đỏ) cho TẤT CẢ player
+    - Ấn J: BLACKLIST người gần chuột nhất
+             → người đó KHÔNG bị bám nữa (không được chọn làm target)
+             → đồng thời ẩn ESP của người đó
+             → ấn J lần nữa vào đúng người đó → bỏ blacklist (bám + ESP bình thường)
+]]
+
+-- ============ SERVICES ============
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- ============ CẤU HÌNH ============
+local CONFIG = {
+    HEIGHT_OFFSET = 5,
+    RADIUS = 7,
+    SPEED = 4.5,
+    NEAREST_RANGE = 1000,
+    KEY_FLY = Enum.KeyCode.E,          -- ĐÃ ĐỔI: L -> E
+    KEY_REMOVE = Enum.KeyCode.J,
+    KEY_BEACON = Enum.KeyCode.B,
+}
+
+local WEIGHT_WORLD = 1.0
+local WEIGHT_SCREEN = 1.5
+
+-- ============ BIẾN TRẠNG THÁI ============
+local blacklist = {}             -- [Player] = true → không bám, không ESP
+local espHighlights = {}
+local espMasterOn = false
+local currentTarget = nil
+local isTeleporting = false
+local teleportConn = nil
+local lockConn = nil
+local angle = 0
+
+-- ============ TIỆN ÍCH ============
+local function log(msg)
+    print("[TeleportCircle] " .. msg)
+end
+
+local function getMyCharacter()
+    return LocalPlayer.Character
+end
+
+local function getTargetHead(plr)
+    if not plr then return nil end
+    local char = plr.Character
+    if not char then return nil end
+    local head = char:FindFirstChild("Head")
+    local hum = char:FindFirstChild("Humanoid")
+    if head and hum and hum.Health > 0 then
+        return head
+    end
+    return nil
+end
+
+-- Tìm target động: gần nhân vật + gần chuột, BỎ QUA blacklist
+local function findBestTarget()
+    local myChar = getMyCharacter()
+    if not myChar or not myChar:FindFirstChild("HumanoidRootPart") then
+        return nil
+    end
+    local myRoot = myChar.HumanoidRootPart
+    local mousePos = UserInputService:GetMouseLocation()
+
+    local best, bestScore = nil, math.huge
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and not blacklist[plr] then
+            local head = getTargetHead(plr)
+            if head then
+                local worldDist = (head.Position - myRoot.Position).Magnitude
+                if worldDist <= CONFIG.NEAREST_RANGE then
+                    local screenPoint, onScreen = Camera:WorldToViewportPoint(head.Position)
+                    local screenDist
+                    if onScreen and screenPoint.Z > 0 then
+                        local dx = screenPoint.X - mousePos.X
+                        local dy = screenPoint.Y - mousePos.Y
+                        screenDist = math.sqrt(dx * dx + dy * dy)
+                    else
+                        screenDist = 1e6
+                    end
+                    local score = WEIGHT_WORLD * worldDist + WEIGHT_SCREEN * screenDist
+                    if score < bestScore then
+                        best, bestScore = plr, score
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Tìm player gần chuột nhất (KHÔNG loại blacklist — vì J cần toggle cả người đã blacklist)
+local function findPlayerNearMouse()
+    local mousePos = UserInputService:GetMouseLocation()
+    local best, bestDist = nil, math.huge
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local head = getTargetHead(plr)
+            if head then
+                local screenPoint, onScreen = Camera:WorldToViewportPoint(head.Position)
+                if onScreen and screenPoint.Z > 0 then
+                    local dx = screenPoint.X - mousePos.X
+                    local dy = screenPoint.Y - mousePos.Y
+                    local dist = math.sqrt(dx * dx + dy * dy)
+                    if dist < bestDist then
+                        best, bestDist = plr, dist
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- ============ ESP ============
+local function createHighlightFor(plr)
+    if espHighlights[plr] then return espHighlights[plr] end
+    local char = plr.Character
+    if not char then return nil end
+    local hl = Instance.new("Highlight")
+    hl.FillColor = Color3.fromRGB(255, 50, 50)
+    hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+    hl.FillTransparency = 0.5
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = char
+    hl.Enabled = true
+    hl.Parent = PlayerGui
+    espHighlights[plr] = hl
+    return hl
+end
+
+local function refreshEspFor(plr)
+    local hl = espHighlights[plr]
+    if not hl then return end
+    if not plr.Character or not plr.Character:FindFirstChild("Head") then
+        hl:Destroy()
+        espHighlights[plr] = nil
+        return
+    end
+    hl.Adornee = plr.Character
+    -- ESP hiện khi: master bật VÀ không bị blacklist
+    hl.Enabled = espMasterOn and (blacklist[plr] ~= true)
+end
+
+local function refreshAllEsp()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if espHighlights[plr] then
+                refreshEspFor(plr)
+            elseif espMasterOn and blacklist[plr] ~= true then
+                createHighlightFor(plr)
+                refreshEspFor(plr)
+            end
+        end
+    end
+end
+
+local function toggleEspMaster()
+    espMasterOn = not espMasterOn
+    log("ESP master: " .. (espMasterOn and "ON" or "OFF"))
+    refreshAllEsp()
+end
+
+-- J: toggle blacklist cho người gần chuột nhất
+-- → blacklist = không bám + không ESP
+local function toggleBlacklist()
+    local plr = findPlayerNearMouse()
+    if not plr then
+        log("Không tìm thấy player gần chuột!")
+        return
+    end
+
+    if blacklist[plr] then
+        blacklist[plr] = nil
+        log("Bỏ blacklist: " .. plr.DisplayName .. " (bám + ESP bình thường)")
+    else
+        blacklist[plr] = true
+        log("Blacklist: " .. plr.DisplayName .. " (không bám + ẩn ESP)")
+
+        -- Nếu đang bám chính người này → nhả ra, tìm target mới
+        if plr == currentTarget then
+            currentTarget = findBestTarget()
+            if isTeleporting and not currentTarget then
+                stopTeleportCircle()
+                stopTightLockOn()
+            end
+        end
+    end
+
+    -- Cập nhật ESP cho người vừa toggle
+    if not espHighlights[plr] then createHighlightFor(plr) end
+    refreshEspFor(plr)
+end
+
+-- ============ TELEPORT BAY QUANH ĐẦU ============
+local function startTeleportCircle()
+    if isTeleporting then return end
+
+    currentTarget = findBestTarget()
+    if not currentTarget then
+        log("Không có player thỏa điều kiện (gần + gần chuột, chưa blacklist)!")
+        return
+    end
+
+    local myChar = getMyCharacter()
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot then
+        log("Nhân vật chưa sẵn sàng!")
+        return
+    end
+
+    isTeleporting = true
+    angle = 0
+    log("BẬT teleport — target động: " .. currentTarget.DisplayName)
+
+    teleportConn = RunService.RenderStepped:Connect(function(dt)
+        if not isTeleporting then return end
+
+        -- Cập nhật target động mỗi frame (đã loại blacklist)
+        local newTarget = findBestTarget()
+        if newTarget then
+            currentTarget = newTarget
+        else
+            -- Không còn ai hợp lệ
+            if currentTarget then
+                log("Hết target hợp lệ — dừng teleport")
+            end
+            stopTeleportCircle()
+            stopTightLockOn()
+            currentTarget = nil
+            return
+        end
+
+        local head = getTargetHead(currentTarget)
+        if not head then return end
+        local char = LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+
+        if root.Anchored == false then
+            root.Anchored = true
+        end
+
+        local center = head.Position + Vector3.new(0, CONFIG.HEIGHT_OFFSET, 0)
+        angle = (angle + dt * CONFIG.SPEED) % (math.pi * 2)
+
+        local offset = Vector3.new(
+            math.cos(angle) * CONFIG.RADIUS,
+            0,
+            math.sin(angle) * CONFIG.RADIUS
+        )
+        local pos = center + offset
+
+        root.CFrame = CFrame.lookAt(pos, center)
+    end)
+end
+
+local function stopTeleportCircle()
+    isTeleporting = false
+    if teleportConn then
+        teleportConn:Disconnect()
+        teleportConn = nil
+    end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then
+        root.Anchored = false
+    end
+    log("TẮT teleport")
+end
+
+-- ============ LOCK-ON SIÊU CHẶT (cam free) ============
+local LOCK_NAME = "TightLockOn"
+
+local function startTightLockOn()
+    if lockConn then return end
+    RunService:BindToRenderStep(LOCK_NAME, Enum.RenderPriority.Camera.Value + 1, function()
+        if not isTeleporting or not currentTarget then return end
+        local head = getTargetHead(currentTarget)
+        if not head then return end
+        local camPos = Camera.CFrame.Position
+        Camera.CFrame = CFrame.lookAt(camPos, head.Position)
+    end)
+    lockConn = true
+end
+
+local function stopTightLockOn()
+    if lockConn then
+        RunService:UnbindFromRenderStep(LOCK_NAME)
+        lockConn = nil
+    end
+end
+
+-- ============ PHÍM ============
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+
+    if input.KeyCode == CONFIG.KEY_FLY then          -- E
+        if not isTeleporting then
+            startTeleportCircle()
+            if isTeleporting then
+                startTightLockOn()
+            end
+        else
+            stopTeleportCircle()
+            stopTightLockOn()
+        end
+    elseif input.KeyCode == CONFIG.KEY_REMOVE then   -- J
+        toggleBlacklist()
+    elseif input.KeyCode == CONFIG.KEY_BEACON then   -- B
+        toggleEspMaster()
+    end
+end)
+
+-- ============ TỰ CẬP NHẬT ============
+task.spawn(function()
+    while true do
+        task.wait(1)
+        if currentTarget and not getTargetHead(currentTarget) then
+            if isTeleporting then
+                local nt = findBestTarget()
+                if nt then
+                    currentTarget = nt
+                else
+                    stopTeleportCircle()
+                    stopTightLockOn()
+                    currentTarget = nil
+                end
+            end
+        end
+        if espMasterOn then
+            refreshAllEsp()
+        end
+    end
+end)
+
+Players.PlayerAdded:Connect(function(plr)
+    plr.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        if espMasterOn and blacklist[plr] ~= true then
+            createHighlightFor(plr)
+            refreshEspFor(plr)
+        end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+    if espHighlights[plr] then
+        espHighlights[plr]:Destroy()
+        espHighlights[plr] = nil
+    end
+    blacklist[plr] = nil
+    if plr == currentTarget then
+        local nt = findBestTarget()
+        if nt and isTeleporting then
+            currentTarget = nt
+        else
+            stopTeleportCircle()
+            stopTightLockOn()
+            currentTarget = nil
+        end
+    end
+end)
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    if plr ~= LocalPlayer then
+        plr.CharacterAdded:Connect(function()
+            task.wait(0.5)
+            if espMasterOn and blacklist[plr] ~= true then
+                createHighlightFor(plr)
+                refreshEspFor(plr)
+            end
+        end)
+    end
+end
+
+log("Loaded! E = teleport | J = blacklist (không bám + ẩn ESP) | B = ESP ALL")
