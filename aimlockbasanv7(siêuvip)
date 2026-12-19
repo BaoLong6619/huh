@@ -3,7 +3,7 @@
             MẶC ĐỊNH KHI CHẠY:
             - Aim = CHUỘT PHẢI
             - Chặn chuột phải = BẬT (game không tự ngắm)
-            - Aim LỐ QUA ĐẦU (nữa)
+            - Aim LỐ QUA ĐẦU (0.5)
             - [H] Đổi phím aim: chuột phải ↔ chuột trái
             - [N] BẬT/TẮT AIM
             - [V] Bật/Tắt chặn chuột phải thủ công
@@ -26,7 +26,7 @@
         local OUTLINE_TRANSPARENCY = 0
 
         local Config = {
-            AimSpeed        = 0.19,
+            AimSpeed        = 0.09,
             RetargetTime    = 0.15,
             FOV             = 800,
             ESPRange        = 500,
@@ -34,7 +34,7 @@
             ESPUpdateRate   = 0.1,
             BotScanRate     = 1.0,
             J_Radius        = 300,
-            HeadOffsetY     = 0.7, -- LỐ QUA ĐẦU (nữa)
+            HeadOffsetY     = 0.5, -- LỐ QUA ĐẦU (0.5)
         }
 
         local currentAimKey = Enum.UserInputType.MouseButton2
@@ -1139,7 +1139,7 @@
         print("═══════════════════════════════════════════════")
         print("  AIMLOCK + ESP - LONG BÉO V7.3 (MOD)")
         print("  MẶC ĐỊNH: Aim = CHUỘT PHẢI | Chặn chuột phải = BẬT | AIM = BẬT")
-        print("  Aim LỐ QUA ĐẦU 0.7 studs (chỉnh HEAD OFFSET)")
+        print("  Aim LỐ QUA ĐẦU 0.5 studs (chỉnh HEAD OFFSET)")
         print("  [N] BẬT/TẮT AIM")
         print("  [H] Đổi phím aim (chuột phải ↔ chuột trái)")
         print("  [V] Bật/Tắt chặn chuột phải")
