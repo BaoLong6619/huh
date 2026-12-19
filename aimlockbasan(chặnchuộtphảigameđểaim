@@ -4,8 +4,9 @@
             - Aim = CHUỘT PHẢI
             - Chặn chuột phải = BẬT (game không tự ngắm)
             - [H] Đổi phím aim: chuột phải ↔ chuột trái
-                + Khi aim chuột trái: KHÔNG chặn gì (game nhận chuột phải bình thường)
+                + Khi aim chuột trái: KHÔNG chặn gì
                 + Khi aim chuột phải: CHẶN chuột phải
+            - [N] BẬT/TẮT AIM (bật/tắt hoàn toàn chức năng aim)
             - [V] Bật/Tắt chặn chuột phải thủ công
             - [B] ESP  [T] Menu  [J] Blacklist  [L] Mở Blacklist
         ]]
@@ -36,11 +37,12 @@
             J_Radius        = 300,
         }
 
-        -- MẶC ĐỊNH: aim chuột phải, chặn chuột phải
+        -- MẶC ĐỊNH: aim chuột phải, chặn chuột phải, AIM BẬT
         local currentAimKey = Enum.UserInputType.MouseButton2
+        local aimEnabled = true -- [N] bật/tắt aim
         local holdAim = false
         local espenabled = false
-        local blockMouse2Enabled = true -- true = chặn chuột phải khỏi game
+        local blockMouse2Enabled = true
 
         local pinnedModel = nil
         local pinnedAimPart = nil
@@ -290,33 +292,28 @@
 
         --============================================================
         -- ĐỒNG BỘ TRẠNG THÁI CHẶN CHUỘT PHẢI
-        -- Quy tắc:
-        --   - Nếu aimKey hiện tại là CHUỘT PHẢI -> chặn chuột phải (blockMouse2 = true)
-        --   - Nếu aimKey hiện tại là CHUỘT TRÁI  -> KHÔNG chặn gì (blockMouse2 = false)
-        -- =============================================================
+        --============================================================
         local function syncBlockStateToAimKey()
             if currentAimKey == Enum.UserInputType.MouseButton2 then
                 blockMouse2Enabled = true
                 print("[AIMLOCK] Aim = CHUỘT PHẢI -> CHẶN chuột phải khỏi game")
             else
                 blockMouse2Enabled = false
-                print("[AIMLOCK] Aim = CHUỘT TRÁI -> KHÔNG chặn gì (game nhận chuột phải bình thường)")
+                print("[AIMLOCK] Aim = CHUỘT TRÁI -> KHÔNG chặn gì")
             end
         end
 
         --============================================================
-        -- GIỮ PHÍM AIM (LINH HOẠT THEO currentAimKey)
+        -- GIỮ PHÍM AIM
         --============================================================
         UserInputService.InputBegan:Connect(function(input, gameProcessed)
             if input.UserInputType == Enum.UserInputType.MouseButton1 then
                 if currentAimKey == Enum.UserInputType.MouseButton1 then
                     holdAim = true
-                    print("[AIMLOCK] AIM KEY DOWN (Mouse1)")
                 end
             elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
                 if currentAimKey == Enum.UserInputType.MouseButton2 then
                     holdAim = true
-                    print("[AIMLOCK] AIM KEY DOWN (Mouse2)")
                 end
             end
         end)
@@ -325,12 +322,10 @@
             if input.UserInputType == Enum.UserInputType.MouseButton1 then
                 if currentAimKey == Enum.UserInputType.MouseButton1 then
                     holdAim = false
-                    print("[AIMLOCK] AIM KEY UP (Mouse1)")
                 end
             elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
                 if currentAimKey == Enum.UserInputType.MouseButton2 then
                     holdAim = false
-                    print("[AIMLOCK] AIM KEY UP (Mouse2)")
                 end
             end
         end)
@@ -339,6 +334,15 @@
         -- AIM LOOP
         --============================================================
         RunService.RenderStepped:Connect(function()
+            -- [N] tắt aim -> không làm gì
+            if not aimEnabled then
+                holdAim = false
+                pinnedModel = nil
+                pinnedAimPart = nil
+                pinnedAimMode = nil
+                return
+            end
+
             local keyDown = UserInputService:IsMouseButtonPressed(currentAimKey)
             if keyDown then
                 holdAim = true
@@ -774,6 +778,7 @@
                 if configKey == "espenabled" then on = espenabled
                 elseif configKey == "PriorityPlayer" then on = Config.PriorityPlayer
                 elseif configKey == "blockMouse2" then on = blockMouse2Enabled
+                elseif configKey == "aimEnabled" then on = aimEnabled
                 end
                 ind.BackgroundColor3 = on and MainColor or Color3.fromRGB(60, 60, 70)
                 knob.Position = on and UDim2.new(1, -16, 0.5, -7) or UDim2.new(0, 2, 0.5, -7)
@@ -790,6 +795,8 @@
                     Config.PriorityPlayer = not Config.PriorityPlayer
                 elseif configKey == "blockMouse2" then
                     blockMouse2Enabled = not blockMouse2Enabled
+                elseif configKey == "aimEnabled" then
+                    aimEnabled = not aimEnabled
                 end
                 refresh()
             end)
@@ -865,6 +872,7 @@
         -- TẠO UI
         --============================================================
         createToggle("ESP (B)", "espenabled")
+        createToggle("AIM BẬT (N)", "aimEnabled")
         createToggle("Ưu tiên Player hơn Bot", "PriorityPlayer")
         createToggle("Chặn chuột phải khỏi game (V)", "blockMouse2")
 
@@ -954,7 +962,7 @@
         HelpBox.Size = UDim2.new(1, 0, 0, 160)
         HelpBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
         HelpBox.BorderSizePixel = 0
-        HelpBox.Text = "  [CHUỘT PHẢI] GIỮ: GHIM + AIM NGAY\n  THẢ: dừng | Aim CỐ ĐỊNH vào ĐẦU\n  [J] Loại người GẦN CHUỘT NHẤT\n  [B] ESP  [T] Menu  [H] Đổi phím aim\n  [L] Blacklist | [V] Bật/Tắt chặn chuột phải"
+        HelpBox.Text = "  [CHUỘT PHẢI] GIỮ: GHIM + AIM NGAY\n  THẢ: dừng | Aim CỐ ĐỊNH vào ĐẦU\n  [J] Loại người GẦN CHUỘT NHẤT\n  [B] ESP  [T] Menu  [H] Đổi phím aim\n  [N] BẬT/TẮT AIM | [V] Chặn chuột phải"
         HelpBox.TextColor3 = Color3.fromRGB(180, 180, 180)
         HelpBox.Font = Enum.Font.Gotham
         HelpBox.TextSize = 11
@@ -999,8 +1007,6 @@
 
         -- ============================================================
         -- CHẶN CHUỘT PHẢI KHỎI GAME (CHỈ KHI blockMouse2Enabled = true)
-        -- Mặc định: BẬT (vì aim đang là chuột phải)
-        -- Khi aim chuyển sang chuột trái: TẮT (không chặn gì cả)
         -- ============================================================
         local function alwaysBlockMouse2(actionName, inputState, inputObject)
             if blockMouse2Enabled then
@@ -1012,7 +1018,7 @@
             "AlwaysBlockMouse2", alwaysBlockMouse2, false, HIGH_PRIORITY, Enum.UserInputType.MouseButton2)
 
         --============================================================
-        -- XỬ LÝ B / H / J / L / V
+        -- XỬ LÝ B / H / J / L / V / N
         --============================================================
         local function handleScriptKey(actionName, inputState, inputObject)
             if inputState == Enum.UserInputState.Begin then
@@ -1022,16 +1028,14 @@
                     espenabled = not espenabled
                     if not espenabled then clearAllHighlights() end
                 elseif key == Enum.KeyCode.H then
-                    -- Đổi phím aim + đồng bộ chặn chuột phải
                     if currentAimKey == Enum.UserInputType.MouseButton2 then
                         currentAimKey = Enum.UserInputType.MouseButton1
-                        syncBlockStateToAimKey() -- sẽ tự tắt chặn
+                        syncBlockStateToAimKey()
                     else
                         currentAimKey = Enum.UserInputType.MouseButton2
-                        syncBlockStateToAimKey() -- sẽ tự bật chặn
+                        syncBlockStateToAimKey()
                     end
                     refreshAimKey()
-                    -- refresh toggle UI "Chặn chuột phải"
                     if uiRefs and uiRefs.toggles then
                         for _, ref in ipairs(uiRefs.toggles) do
                             if ref and ref.key == "blockMouse2" and ref.refresh then
@@ -1089,6 +1093,20 @@
                             end
                         end
                     end
+                elseif key == Enum.KeyCode.N then
+                    aimEnabled = not aimEnabled
+                    if aimEnabled then
+                        print("[AIMLOCK] N: AIM ĐÃ BẬT")
+                    else
+                        print("[AIMLOCK] N: AIM ĐÃ TẮT")
+                    end
+                    if uiRefs and uiRefs.toggles then
+                        for _, ref in ipairs(uiRefs.toggles) do
+                            if ref and ref.key == "aimEnabled" and ref.refresh then
+                                ref.refresh()
+                            end
+                        end
+                    end
                 end
             end
 
@@ -1098,7 +1116,7 @@
             return Enum.ContextActionResult.Pass
         end
 
-        for _, key in ipairs({Enum.KeyCode.B, Enum.KeyCode.H, Enum.KeyCode.J, Enum.KeyCode.L, Enum.KeyCode.V}) do
+        for _, key in ipairs({Enum.KeyCode.B, Enum.KeyCode.H, Enum.KeyCode.J, Enum.KeyCode.L, Enum.KeyCode.V, Enum.KeyCode.N}) do
             ContextActionService:BindActionAtPriority(
                 "ScriptKey_" .. key.Name, handleScriptKey, false, HIGH_PRIORITY, key)
         end
@@ -1115,15 +1133,13 @@
         ContextActionService:BindActionAtPriority(
             "ScriptKey_T", handleMenuKey, false, HIGH_PRIORITY, Enum.KeyCode.T)
 
-        -- Đồng bộ trạng thái chặn ban đầu (mặc định: aim chuột phải -> chặn)
         syncBlockStateToAimKey()
 
         print("═══════════════════════════════════════════════")
         print("  AIMLOCK + ESP - LONG BÉO V7.3 (MOD)")
-        print("  MẶC ĐỊNH: Aim = CHUỘT PHẢI | Chặn chuột phải = BẬT")
+        print("  MẶC ĐỊNH: Aim = CHUỘT PHẢI | Chặn chuột phải = BẬT | AIM = BẬT")
+        print("  [N] BẬT/TẮT AIM")
         print("  [H] Đổi phím aim (chuột phải ↔ chuột trái)")
-        print("      - Aim chuột phải: CHẶN chuột phải")
-        print("      - Aim chuột trái:  KHÔNG chặn gì")
-        print("  [V] Bật/Tắt chặn chuột phải thủ công")
+        print("  [V] Bật/Tắt chặn chuột phải")
         print("  [B] ESP | [T] Menu | [J] Blacklist | [L] Blacklist")
         print("═══════════════════════════════════════════════")
