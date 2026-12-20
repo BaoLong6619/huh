@@ -28,7 +28,7 @@
         local Config = {
             AimSpeed        = 0.09,
             RetargetTime    = 0.15,
-            FOV             = 800,
+            FOV             = 800, --200 đỡ lộ
             ESPRange        = 500,
             PriorityPlayer  = true,
             ESPUpdateRate   = 0.1,
