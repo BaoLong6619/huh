@@ -1,10 +1,9 @@
 --[[
-            AIMLOCK + ESP - LONG BÉO V7.3 (MOD) - NO WALL CHECK
+            AIMLOCK + ESP - LONG BÉO V7.3 (MOD) - FIX LAG + NO WALL CHECK
             MẶC ĐỊNH KHI CHẠY:
             - Aim = CHUỘT PHẢI
             - Chặn chuột phải = BẬT (game không tự ngắm)
             - Aim LỐ QUA ĐẦU (0.5)
-            - KHÔNG check tường (aim xuyên tường)
             - [H] Đổi phím aim: chuột phải ↔ chuột trái
             - [N] BẬT/TẮT AIM
             - [V] Bật/Tắt chặn chuột phải thủ công
@@ -29,13 +28,13 @@
         local Config = {
             AimSpeed        = 0.09,
             RetargetTime    = 0.15,
-            FOV             = 200,
+            FOV             = 200, --200 đỡ lộ
             ESPRange        = 500,
             PriorityPlayer  = true,
-            ESPUpdateRate   = 0.1,
+            ESPUpdateRate   = 0.25, -- FIX: 0.1 -> 0.25 (giảm lag ESP)
             BotScanRate     = 1.0,
             J_Radius        = 300,
-            HeadOffsetY     = 0.7, -- LỐ QUA ĐẦU (0.5)
+            HeadOffsetY     = 0.5, -- LỐ QUA ĐẦU (0.5)
         }
 
         local currentAimKey = Enum.UserInputType.MouseButton2
@@ -118,18 +117,6 @@
         end
 
         --============================================================
-        -- WALL CHECK (ĐÃ BỎ - LUÔN TRẢ VỀ TRUE)
-        --============================================================
-        local raycastParams = RaycastParams.new()
-        raycastParams.FilterType = Enum.RaycastFilterType.Exclude
-        raycastParams.IgnoreWater = true
-
-        local function isVisible(targetPart)
-            -- ĐÃ BỎ CHECK TƯỜNG: luôn cho phép aim xuyên tường
-            return true
-        end
-
-        --============================================================
         -- AIM POINT (LUÔN ĐẦU)
         --============================================================
         local function getAimPoint(model)
@@ -200,7 +187,7 @@
                         if onScreen and sp.Z > 0 then
                             local distToMouse = (Vector2.new(sp.X, sp.Y) - mousePos).Magnitude
                             local distToCenter = (Vector2.new(sp.X, sp.Y) - center).Magnitude
-                            if distToCenter <= Config.FOV and isVisible(root) then
+                            if distToCenter <= Config.FOV then -- FIX: bỏ isVisible (check wall)
                                 local weight = 1
                                 if Config.PriorityPlayer and t.isBot then weight = 1.5 end
                                 local weighted = distToMouse * weight
@@ -382,9 +369,10 @@
         end)
 
         --============================================================
-        -- ESP
+        -- ESP (FIX LAG: dùng Enabled thay vì Destroy/tạo lại)
         --============================================================
-        local activeHighlights = {}
+        local activeHighlights = {}   -- model -> Highlight
+        local espVisible = {}         -- model -> bool (trạng thái mong muốn)
 
         local function createHighlight(model, isBot)
             local tag = isBot and "BotHighlight" or "PlayerHighlight"
@@ -402,11 +390,26 @@
             return hl
         end
 
+        -- FIX: chỉ ẩn Highlight, KHÔNG destroy
+        local function hideHighlightFor(model)
+            local hl = activeHighlights[model]
+            if hl and hl.Parent then
+                hl.Enabled = false
+            else
+                for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
+                    local h = model:FindFirstChild(tag)
+                    if h then h.Enabled = false end
+                end
+            end
+        end
+
+        -- FIX: destroy thật chỉ khi clear toàn bộ (tắt ESP / blacklist)
         local function removeHighlightFor(model)
             for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
                 local h = model:FindFirstChild(tag)
                 if h then h:Destroy() end
             end
+            activeHighlights[model] = nil
         end
 
         local function clearAllHighlights()
@@ -414,6 +417,7 @@
                 if model and model.Parent then removeHighlightFor(model) end
             end
             activeHighlights = {}
+            espVisible = {}
         end
 
         local function updateESP()
@@ -448,16 +452,31 @@
                     end
                 end
             end
-            for model, _ in pairs(activeHighlights) do
+
+            -- FIX: ẩn Highlight cũ không còn visible (dùng Enabled=false)
+            for model, hl in pairs(activeHighlights) do
                 if not visible[model] or not model.Parent or isBlacklisted(model) then
-                    removeHighlightFor(model)
-                    activeHighlights[model] = nil
+                    hideHighlightFor(model)
+                    espVisible[model] = nil
                 end
             end
+
+            -- FIX: bật lại Highlight đã có, chỉ tạo mới nếu chưa từng có
             for model, isBot in pairs(visible) do
-                if not activeHighlights[model] then
-                    local hl = createHighlight(model, isBot)
-                    activeHighlights[model] = hl
+                local hl = activeHighlights[model]
+                if hl and hl.Parent then
+                    if not hl.Enabled then hl.Enabled = true end
+                    espVisible[model] = true
+                else
+                    local tag = isBot and "BotHighlight" or "PlayerHighlight"
+                    local existing = model:FindFirstChild(tag)
+                    if existing then
+                        existing.Enabled = true
+                        activeHighlights[model] = existing
+                    else
+                        activeHighlights[model] = createHighlight(model, isBot)
+                    end
+                    espVisible[model] = true
                 end
             end
         end
@@ -953,7 +972,7 @@
         HelpBox.Size = UDim2.new(1, 0, 0, 160)
         HelpBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
         HelpBox.BorderSizePixel = 0
-        HelpBox.Text = "  [CHUỘT PHẢI] GIỮ: GHIM + AIM NGAY\n  THẢ: dừng | Aim LỐ QUA ĐẦU\n  KHÔNG check tường (aim xuyên tường)\n  [J] Loại người GẦN CHUỘT NHẤT\n  [B] ESP  [T] Menu  [H] Đổi phím aim\n  [N] BẬT/TẮT AIM | [V] Chặn chuột phải"
+        HelpBox.Text = "  [CHUỘT PHẢI] GIỮ: GHIM + AIM NGAY\n  THẢ: dừng | Aim LỐ QUA ĐẦU\n  [J] Loại người GẦN CHUỘT NHẤT\n  [B] ESP  [T] Menu  [H] Đổi phím aim\n  [N] BẬT/TẮT AIM | [V] Chặn chuột phải"
         HelpBox.TextColor3 = Color3.fromRGB(180, 180, 180)
         HelpBox.Font = Enum.Font.Gotham
         HelpBox.TextSize = 11
@@ -1127,10 +1146,9 @@
         syncBlockStateToAimKey()
 
         print("═══════════════════════════════════════════════")
-        print("  AIMLOCK + ESP - LONG BÉO V7.3 (MOD) - NO WALL CHECK")
+        print("  AIMLOCK + ESP - LONG BÉO V7.3 (MOD) - FIX LAG + NO WALL")
         print("  MẶC ĐỊNH: Aim = CHUỘT PHẢI | Chặn chuột phải = BẬT | AIM = BẬT")
         print("  Aim LỐ QUA ĐẦU 0.5 studs (chỉnh HEAD OFFSET)")
-        print("  KHÔNG check tường (aim xuyên tường)")
         print("  [N] BẬT/TẮT AIM")
         print("  [H] Đổi phím aim (chuột phải ↔ chuột trái)")
         print("  [V] Bật/Tắt chặn chuột phải")
