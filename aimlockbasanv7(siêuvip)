@@ -1,5 +1,5 @@
 --[[
-            AIMLOCK + ESP - LONG BÉO V7.3 (MOD)
+            AIMLOCK + ESP - LONG BÉO V7.3 (MOD) - FIX LAG
             MẶC ĐỊNH KHI CHẠY:
             - Aim = CHUỘT PHẢI
             - Chặn chuột phải = BẬT (game không tự ngắm)
@@ -28,10 +28,10 @@
         local Config = {
             AimSpeed        = 0.09,
             RetargetTime    = 0.15,
-            FOV             = 800, --200 đỡ lộ
+            FOV             = 200, --200 đỡ lộ
             ESPRange        = 500,
             PriorityPlayer  = true,
-            ESPUpdateRate   = 0.1,
+            ESPUpdateRate   = 0.25, -- FIX: 0.1 -> 0.25 (giảm lag ESP)
             BotScanRate     = 1.0,
             J_Radius        = 300,
             HeadOffsetY     = 0.5, -- LỐ QUA ĐẦU (0.5)
@@ -392,9 +392,10 @@
         end)
 
         --============================================================
-        -- ESP
+        -- ESP (FIX LAG: dùng Enabled thay vì Destroy/tạo lại)
         --============================================================
-        local activeHighlights = {}
+        local activeHighlights = {}   -- model -> Highlight
+        local espVisible = {}         -- model -> bool (trạng thái mong muốn)
 
         local function createHighlight(model, isBot)
             local tag = isBot and "BotHighlight" or "PlayerHighlight"
@@ -412,11 +413,26 @@
             return hl
         end
 
+        -- FIX: chỉ ẩn Highlight, KHÔNG destroy
+        local function hideHighlightFor(model)
+            local hl = activeHighlights[model]
+            if hl and hl.Parent then
+                hl.Enabled = false
+            else
+                for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
+                    local h = model:FindFirstChild(tag)
+                    if h then h.Enabled = false end
+                end
+            end
+        end
+
+        -- FIX: destroy thật chỉ khi clear toàn bộ (tắt ESP / blacklist)
         local function removeHighlightFor(model)
             for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
                 local h = model:FindFirstChild(tag)
                 if h then h:Destroy() end
             end
+            activeHighlights[model] = nil
         end
 
         local function clearAllHighlights()
@@ -424,6 +440,7 @@
                 if model and model.Parent then removeHighlightFor(model) end
             end
             activeHighlights = {}
+            espVisible = {}
         end
 
         local function updateESP()
@@ -458,16 +475,32 @@
                     end
                 end
             end
-            for model, _ in pairs(activeHighlights) do
+
+            -- FIX: ẩn Highlight cũ không còn visible (dùng Enabled=false)
+            for model, hl in pairs(activeHighlights) do
                 if not visible[model] or not model.Parent or isBlacklisted(model) then
-                    removeHighlightFor(model)
-                    activeHighlights[model] = nil
+                    hideHighlightFor(model)
+                    espVisible[model] = nil
                 end
             end
+
+            -- FIX: bật lại Highlight đã có, chỉ tạo mới nếu chưa từng có
             for model, isBot in pairs(visible) do
-                if not activeHighlights[model] then
-                    local hl = createHighlight(model, isBot)
-                    activeHighlights[model] = hl
+                local hl = activeHighlights[model]
+                if hl and hl.Parent then
+                    if not hl.Enabled then hl.Enabled = true end
+                    espVisible[model] = true
+                else
+                    -- Nếu model còn Highlight cũ (bị ẩn) thì bật lại
+                    local tag = isBot and "BotHighlight" or "PlayerHighlight"
+                    local existing = model:FindFirstChild(tag)
+                    if existing then
+                        existing.Enabled = true
+                        activeHighlights[model] = existing
+                    else
+                        activeHighlights[model] = createHighlight(model, isBot)
+                    end
+                    espVisible[model] = true
                 end
             end
         end
@@ -1137,7 +1170,7 @@
         syncBlockStateToAimKey()
 
         print("═══════════════════════════════════════════════")
-        print("  AIMLOCK + ESP - LONG BÉO V7.3 (MOD)")
+        print("  AIMLOCK + ESP - LONG BÉO V7.3 (MOD) - FIX LAG")
         print("  MẶC ĐỊNH: Aim = CHUỘT PHẢI | Chặn chuột phải = BẬT | AIM = BẬT")
         print("  Aim LỐ QUA ĐẦU 0.5 studs (chỉnh HEAD OFFSET)")
         print("  [N] BẬT/TẮT AIM")
