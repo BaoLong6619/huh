@@ -1,0 +1,766 @@
+--[[
+    Long Béo Dash V2.8 — ANTI-STUN TUYỆT ĐỐI
+    - Không bao giờ ở trạng thái Lay (Ragdoll/FallingDown/GettingUp/PlatformStanding)
+    - Không bao giờ ở trạng thái Sit (Seated)
+    - Nhấn C: Dash | Giữ C: Fly | Thả C: Dừng | Double-tap C: FORCE OUT
+    - Space: nhảy bình thường (không ép)
+    - WASD: luôn di chuyển được
+    - Author: Long Béo (V2.8)
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local ContextActionService = game:GetService("ContextActionService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ===== CẤU HÌNH =====
+local DASH_KEY = Enum.KeyCode.C
+local DASH_SPEED = 90
+local DASH_TIME = 0.28
+local DASH_COOLDOWN = 0.45
+local DASH_UP_BIAS = 0.12
+
+local FLY_SPEED = 70
+local FLY_UP_DOWN = 45
+local WALK_SPEED = 16
+local WALK_OVERRIDE_SPEED = 22
+
+local JUMP_POWER = 50
+local JUMP_HEIGHT = 7.2
+
+local HOLD_THRESHOLD = 0.18
+local DOUBLE_TAP_TIME = 0.28
+
+-- ===== STATE PHẢI CHẶN TUYỆT ĐỐI =====
+-- Lay (nằm) + Sit + các state khóa
+local FORBIDDEN_STATES = {
+    [Enum.HumanoidStateType.Ragdoll] = true,          -- nằm ragdoll
+    [Enum.HumanoidStateType.FallingDown] = true,      -- ngã
+    [Enum.HumanoidStateType.GettingUp] = true,        -- đang đứng dậy
+    [Enum.HumanoidStateType.PlatformStanding] = true, -- tư thế platform (lay)
+    [Enum.HumanoidStateType.Seated] = true,           -- ngồi
+    [Enum.HumanoidStateType.Climbing] = true,         -- leo
+    [Enum.HumanoidStateType.Dead] = true,             -- chết
+}
+
+-- State được phép
+local ALLOWED_STATES = {
+    Enum.HumanoidStateType.Running,
+    Enum.HumanoidStateType.RunningNoPhysics,
+    Enum.HumanoidStateType.Jumping,
+    Enum.HumanoidStateType.Freefall,
+    Enum.HumanoidStateType.Landed,
+    Enum.HumanoidStateType.Physics,
+    Enum.HumanoidStateType.Swimming,
+}
+
+-- State đang bay lên / rơi → KHÔNG ghi đè velocity Y
+local AIR_STATES = {
+    [Enum.HumanoidStateType.Jumping] = true,
+    [Enum.HumanoidStateType.Freefall] = true,
+}
+
+-- ===== STATE =====
+local isDashing = false
+local isFlying = false
+local onCooldown = false
+local cDown = false
+local lastCRelease = 0
+local dashToken = 0
+local antiStunActive = false
+local forceEscapeUntil = 0
+local walkOverrideActive = false
+local lastStandTime = 0
+
+local lv, ao, attach
+local flyConn
+local antiStunConn
+local stateConn
+local animConn
+local walkOverrideConn
+local lastPos
+local stuckTimer = 0
+
+-- ===== LẤY ĐỐI TƯỢNG =====
+local function getChar() return LocalPlayer.Character end
+local function getHRP()
+    local c = getChar()
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+local function getHumanoid()
+    local c = getChar()
+    return c and c:FindFirstChildWhichIsA("Humanoid")
+end
+
+local function getControlPart()
+    local char = getChar()
+    if not char then return nil, nil end
+    local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+    if humanoid and humanoid.SeatPart then
+        local seat = humanoid.SeatPart
+        local model = seat.Parent
+        while model and not model:IsA("Model") do model = model.Parent end
+        if model then return model.PrimaryPart or seat, model end
+        return seat, nil
+    end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    return hrp, char
+end
+
+-- ===== TÍNH HƯỚNG DI CHUYỂN TỪ WASD + CAMERA =====
+local function getMoveDirection()
+    local dir = Vector3.zero
+    local camCF = Camera.CFrame
+    local look = camCF.LookVector
+    local right = camCF.RightVector
+
+    local flatLook = Vector3.new(look.X, 0, look.Z)
+    local flatRight = Vector3.new(right.X, 0, right.Z)
+    if flatLook.Magnitude > 0 then flatLook = flatLook.Unit end
+    if flatRight.Magnitude > 0 then flatRight = flatRight.Unit end
+
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += flatLook end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= flatLook end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += flatRight end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= flatRight end
+
+    if dir.Magnitude > 1 then dir = dir.Unit end
+    return dir
+end
+
+-- ===== HỦY CONSTRAINT LẠ =====
+local function destroyForeignConstraints(char)
+    if not char then return false end
+    local destroyed = false
+    for _, desc in ipairs(char:GetDescendants()) do
+        local kill = false
+        if desc:IsA("BodyVelocity") or desc:IsA("BodyGyro") or desc:IsA("BodyPosition")
+            or desc:IsA("BodyForce") or desc:IsA("BodyAngularVelocity")
+            or desc:IsA("AlignPosition") or desc:IsA("AlignOrientation")
+            or desc:IsA("RopeConstraint") or desc:IsA("VectorForce")
+            or desc:IsA("Torque") or desc:IsA("AngularVelocity")
+            or desc:IsA("LinearVelocity")
+            or desc:IsA("BallSocketConstraint") or desc:IsA("HingeConstraint")
+            or desc:IsA("SocketConstraint")
+        then
+            kill = true
+        elseif desc:IsA("WeldConstraint") or desc:IsA("Weld") or desc:IsA("Motor6D") then
+            local p0, p1 = desc.Part0, desc.Part1
+            local in0 = p0 and p0:IsDescendantOf(char)
+            local in1 = p1 and p1:IsDescendantOf(char)
+            if (p0 and not in0) or (p1 and not in1) then kill = true end
+        end
+        if kill then
+            if desc.Name ~= "LongBeoDashLV"
+                and desc.Name ~= "LongBeoDashAO"
+                and desc.Name ~= "LongBeoDashAttach"
+                and desc.Name ~= "LongBeoEscapeLV"
+                and desc.Name ~= "LongBeoEscapeAttach"
+            then
+                pcall(function() desc:Destroy() end)
+                destroyed = true
+            end
+        end
+    end
+    return destroyed
+end
+
+-- ===== PHÁ ANIMATION =====
+local function breakAnimation(char)
+    if not char then return end
+    local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+    if not humanoid then return end
+    local animator = humanoid:FindFirstChildOfClass("Animator")
+    if animator then
+        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+            pcall(function()
+                track:Stop(0)
+                track.Priority = Enum.AnimationPriority.Core
+                track:AdjustWeight(0, 0)
+            end)
+        end
+    end
+    local animate = char:FindFirstChild("Animate")
+    if animate and animate:IsA("LocalScript") then
+        pcall(function() animate.Disabled = true end)
+    end
+end
+
+-- ===== CHẶN TUYỆT ĐỐI STATE LAY / SIT =====
+-- Gọi mỗi khi có Character mới + mỗi frame (để chắc chắn)
+local function lockForbiddenStates(humanoid)
+    if not humanoid then return end
+    for state, _ in pairs(FORBIDDEN_STATES) do
+        pcall(function()
+            humanoid:SetStateEnabled(state, false)
+        end)
+    end
+    -- Đảm bảo các state cho phép vẫn enabled
+    for state, _ in pairs(ALLOWED_STATES) do
+        pcall(function()
+            humanoid:SetStateEnabled(state, true)
+        end)
+    end
+end
+
+-- ===== MỞ KHÓA STATE NHẢY =====
+local function unlockJumpState(humanoid)
+    if not humanoid then return end
+    pcall(function()
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Jumping, true)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, true)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Landed, true)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.Running, true)
+        humanoid:SetStateEnabled(Enum.HumanoidStateType.RunningNoPhysics, true)
+    end)
+end
+
+-- ===== KHÔI PHỤC THÔNG SỐ NHẢY =====
+local function restoreJumpSettings(humanoid)
+    if not humanoid then return end
+    pcall(function()
+        if humanoid.JumpPower < JUMP_POWER then
+            humanoid.JumpPower = JUMP_POWER
+        end
+        if humanoid.JumpHeight < JUMP_HEIGHT then
+            humanoid.JumpHeight = JUMP_HEIGHT
+        end
+        humanoid.UseJumpPower = true
+    end)
+end
+
+-- ===== ÉP ĐỨNG DẬY (THOÁT LAY/SIT) =====
+-- Nếu state hiện tại là lay/sit → ép về Running/Physics
+-- Nếu CFrame nghiêng → ép thẳng đứng
+local function forceStandUp(char, hrp, humanoid)
+    if not char or not hrp or not humanoid then return false end
+    local did = false
+
+    -- 1) State lay/sit → ép về Physics (đứng)
+    local state = humanoid:GetState()
+    if FORBIDDEN_STATES[state] then
+        pcall(function()
+            humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+        end)
+        pcall(function()
+            humanoid:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+        did = true
+    end
+
+    -- 2) PlatformStand = true (tư thế lay) → tắt
+    if humanoid.PlatformStand == true then
+        pcall(function()
+            humanoid.PlatformStand = false
+        end)
+        did = true
+    end
+
+    -- 3) Sit = true → tắt
+    if humanoid.Sit == true then
+        pcall(function()
+            humanoid.Sit = false
+        end)
+        did = true
+    end
+
+    -- 4) SeatPart (đang ngồi ghế) → gỡ
+    if humanoid.SeatPart then
+        pcall(function()
+            humanoid.SeatPart = nil
+        end)
+        did = true
+    end
+
+    -- 5) CFrame nghiêng (nằm) → ép thẳng đứng
+    --    Kiểm tra UpVector của HRP: nếu không gần (0,1,0) → đang nằm
+    local up = hrp.CFrame.UpVector
+    if up.Y < 0.7 then
+        pcall(function()
+            local pos = hrp.Position
+            local look = Camera.CFrame.LookVector
+            hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
+        end)
+        did = true
+    end
+
+    return did
+end
+
+-- ===== ÉP STATE + VỊ TRÍ + TRỤC =====
+local function forceOverride(char, hrp, humanoid)
+    if not char or not hrp or not humanoid then return false end
+    local did = false
+
+    if destroyForeignConstraints(char) then did = true end
+    breakAnimation(char)
+    did = true
+
+    -- Ép đứng dậy nếu đang lay/sit
+    if forceStandUp(char, hrp, humanoid) then did = true end
+
+    -- Khóa state lay/sit mỗi lần gọi (chống game bật lại)
+    lockForbiddenStates(humanoid)
+
+    pcall(function()
+        humanoid.WalkSpeed = WALK_SPEED
+    end)
+
+    pcall(function()
+        if hrp.Anchored then hrp.Anchored = false; did = true end
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") and p.Anchored then
+                p.Anchored = false; did = true
+            end
+        end
+    end)
+
+    return did
+end
+
+-- ===== GHI ĐÈ VẬN TỐC + TRỤC =====
+local function overrideMotion(hrp, desiredVel, preserveY)
+    if not hrp then return end
+    local finalVel = desiredVel
+    if preserveY then
+        finalVel = Vector3.new(desiredVel.X, hrp.AssemblyLinearVelocity.Y, desiredVel.Z)
+    end
+    pcall(function()
+        hrp.AssemblyLinearVelocity = finalVel
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+    if lv and lv.Parent then lv.VectorVelocity = finalVel end
+    if ao and ao.Parent then ao.CFrame = Camera.CFrame end
+end
+
+-- ===== ÉP CFrame TRỰC TIẾP =====
+local function forceCFrameMove(hrp, dir, distance)
+    if not hrp or distance <= 0 then return end
+    pcall(function()
+        local targetPos = hrp.Position + dir * distance
+        local look = Camera.CFrame.LookVector
+        hrp.CFrame = CFrame.lookAt(targetPos, targetPos + Vector3.new(look.X, 0, look.Z))
+    end)
+end
+
+-- ===== WALK OVERRIDE =====
+local function startWalkOverride()
+    if walkOverrideActive then return end
+    walkOverrideActive = true
+
+    walkOverrideConn = RunService.Heartbeat:Connect(function(dt)
+        if isFlying or isDashing then return end
+
+        local char = getChar()
+        local hrp = getHRP()
+        local hum = getHumanoid()
+        if not char or not hrp or not hum then return end
+
+        -- ===== LUÔN KHÓA STATE LAY/SIT + MỞ KHÓA NHẢY =====
+        lockForbiddenStates(hum)
+        unlockJumpState(hum)
+        restoreJumpSettings(hum)
+
+        -- ===== LUÔN ÉP ĐỨNG (chống lay/sit) =====
+        forceStandUp(char, hrp, hum)
+
+        local moveDir = getMoveDirection()
+        local pressing = moveDir.Magnitude > 0.01
+
+        -- Phát hiện game khóa di chuyển
+        local locked = false
+        if hum.WalkSpeed <= 0.5 then locked = true end
+        if hum.PlatformStand == true then locked = true end
+        if FORBIDDEN_STATES[hum:GetState()] then locked = true end
+
+        local currentState = hum:GetState()
+        local isAir = AIR_STATES[currentState] == true
+
+        if pressing and hum.MoveDirection.Magnitude < 0.01 and not isAir then
+            locked = true
+        end
+
+        if not locked then
+            if hum.WalkSpeed < WALK_SPEED then
+                pcall(function() hum.WalkSpeed = WALK_SPEED end)
+            end
+            return
+        end
+
+        -- ===== GAME ĐANG KHÓA → ÉP DI CHUYỂN =====
+        forceOverride(char, hrp, hum)
+        pcall(function() hum.PlatformStand = false end)
+        pcall(function() hum.Sit = false end)
+
+        if pressing then
+            local desiredVel = moveDir * WALK_OVERRIDE_SPEED
+            overrideMotion(hrp, desiredVel, true)
+            forceCFrameMove(hrp, moveDir, WALK_OVERRIDE_SPEED * dt)
+        end
+    end)
+end
+
+local function stopWalkOverride()
+    walkOverrideActive = false
+    if walkOverrideConn then walkOverrideConn:Disconnect() walkOverrideConn = nil end
+end
+
+-- ===== BẬT ANTI-STUN =====
+local function startAntiStun()
+    if antiStunActive then return end
+    antiStunActive = true
+
+    -- Hook state cho nhân vật hiện tại
+    local function hookCharacter(char)
+        local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+        if not hum then return end
+
+        -- Khóa state lay/sit ngay
+        lockForbiddenStates(hum)
+        unlockJumpState(hum)
+        restoreJumpSettings(hum)
+
+        -- StateChanged: nếu game ép state lay/sit → đổi ngược ngay
+        if stateConn then stateConn:Disconnect() end
+        stateConn = hum.StateChanged:Connect(function(old, new)
+            if FORBIDDEN_STATES[new] then
+                -- Đổi ngược ngay trong cùng frame
+                pcall(function()
+                    hum:ChangeState(Enum.HumanoidStateType.Physics)
+                    hum:ChangeState(Enum.HumanoidStateType.Running)
+                    hum.PlatformStand = false
+                    hum.Sit = false
+                end)
+            end
+        end)
+
+        -- Hook Animator
+        if animConn then animConn:Disconnect() end
+        local animator = hum:FindFirstChildOfClass("Animator")
+        if animator then
+            animConn = animator.AnimationPlayed:Connect(function(track)
+                pcall(function()
+                    track:Stop(0)
+                    track:AdjustWeight(0, 0)
+                    track.Priority = Enum.AnimationPriority.Core
+                end)
+            end)
+        end
+    end
+
+    -- Hook nhân vật hiện tại
+    if getChar() then hookCharacter(getChar()) end
+
+    -- Hook khi có nhân vật mới
+    LocalPlayer.CharacterAdded:Connect(function(char)
+        task.wait(0.05)
+        hookCharacter(char)
+    end)
+
+    -- Vòng lặp Heartbeat: kiểm tra liên tục
+    antiStunConn = RunService.Heartbeat:Connect(function()
+        local char = getChar()
+        local hrp = getHRP()
+        local hum = getHumanoid()
+        if not char or not hrp or not hum then return end
+
+        -- Luôn khóa state lay/sit (chống game bật lại)
+        lockForbiddenStates(hum)
+
+        -- Luôn ép đứng nếu đang lay/sit (kể cả không bị stun)
+        local state = hum:GetState()
+        local isForbidden = FORBIDDEN_STATES[state] == true
+        local isPlatformStand = hum.PlatformStand == true
+        local isSitting = hum.Sit == true
+
+        if isForbidden or isPlatformStand or isSitting then
+            forceStandUp(char, hrp, hum)
+        end
+
+        -- Phát hiện stun khác
+        local stunned = false
+        if hum.WalkSpeed <= 0.5 then stunned = true end
+        if isForbidden then stunned = true end
+
+        if isFlying or tick() <= forceEscapeUntil or stunned then
+            forceOverride(char, hrp, hum)
+            if isFlying then
+                pcall(function() hum.PlatformStand = true end)
+            end
+        end
+    end)
+end
+
+local function stopAntiStun()
+    antiStunActive = false
+    if stateConn then stateConn:Disconnect() stateConn = nil end
+    if animConn then animConn:Disconnect() animConn = nil end
+    if antiStunConn then antiStunConn:Disconnect() antiStunConn = nil end
+end
+
+-- ===== DỌN LỰC =====
+local function clearForces()
+    if flyConn then flyConn:Disconnect() flyConn = nil end
+    if lv then lv:Destroy() lv = nil end
+    if ao then ao:Destroy() ao = nil end
+    if attach then attach:Destroy() attach = nil end
+    local char = getChar()
+    if char then
+        local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+        if humanoid then
+            humanoid.PlatformStand = false
+            humanoid.Sit = false
+            pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+        end
+    end
+    isDashing = false
+    isFlying = false
+    lastPos = nil
+    stuckTimer = 0
+end
+
+-- ===== TẠO LỰC =====
+local function attachForces(part, model)
+    attach = Instance.new("Attachment")
+    attach.Name = "LongBeoDashAttach"
+    attach.Parent = part
+
+    lv = Instance.new("LinearVelocity")
+    lv.Name = "LongBeoDashLV"
+    lv.MaxForce = math.huge
+    lv.VectorVelocity = Vector3.zero
+    lv.RelativeTo = Enum.ActuatorRelativeTo.World
+    lv.Attachment0 = attach
+    lv.Parent = part
+
+    ao = Instance.new("AlignOrientation")
+    ao.Name = "LongBeoDashAO"
+    ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    ao.Attachment0 = attach
+    ao.CFrame = part.CFrame
+    ao.MaxTorque = 1e6
+    ao.Responsiveness = 50
+    ao.Parent = part
+
+    local char = getChar()
+    local humanoid = char and char:FindFirstChildWhichIsA("Humanoid")
+    if humanoid and not model then humanoid.PlatformStand = true end
+end
+
+-- ===== DASH =====
+local function doDash()
+    if isDashing or isFlying or onCooldown then return end
+    local part, model = getControlPart()
+    if not part or not part.Parent then return end
+
+    isDashing = true
+    dashToken += 1
+    local currentToken = dashToken
+
+    forceOverride(getChar(), getHRP(), getHumanoid())
+    attachForces(part, model)
+
+    local look = Camera.CFrame.LookVector
+    local dir = (look + Vector3.new(0, DASH_UP_BIAS, 0)).Unit
+    lv.VectorVelocity = dir * DASH_SPEED
+    local hrp = getHRP()
+    if hrp then pcall(function() hrp.AssemblyLinearVelocity = dir * DASH_SPEED end) end
+
+    task.delay(DASH_TIME, function()
+        if currentToken ~= dashToken then return end
+        if not isDashing then return end
+        if lv then lv.VectorVelocity = Vector3.zero end
+        clearForces()
+        onCooldown = true
+        task.delay(DASH_COOLDOWN, function() onCooldown = false end)
+    end)
+end
+
+-- ===== BẮT ĐẦU BAY =====
+local function startFly()
+    if isFlying then return end
+    local part, model = getControlPart()
+    if not part or not part.Parent then return end
+
+    dashToken += 1
+    if isDashing then clearForces() end
+
+    isDashing = false
+    isFlying = true
+    lastPos = part.Position
+    stuckTimer = 0
+
+    attachForces(part, model)
+    forceOverride(getChar(), getHRP(), getHumanoid())
+
+    flyConn = RunService.RenderStepped:Connect(function(dt)
+        if not isFlying then clearForces() return end
+        local charNow = getChar()
+        local hrpNow = getHRP()
+        local humanoidNow = getHumanoid()
+        if not charNow or not hrpNow or not humanoidNow then clearForces() return end
+
+        forceOverride(charNow, hrpNow, humanoidNow)
+        -- Khi bay: PlatformStand = true để LinearVelocity điều khiển
+        pcall(function() humanoidNow.PlatformStand = true end)
+        pcall(function() humanoidNow.Sit = false end)
+
+        local dir = Camera.CFrame.LookVector
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+            dir += Vector3.new(0, 1, 0) * (FLY_UP_DOWN / FLY_SPEED)
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+            dir -= Vector3.new(0, 1, 0) * (FLY_UP_DOWN / FLY_SPEED)
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+            dir -= Camera.CFrame.RightVector * 0.6
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+            dir += Camera.CFrame.RightVector * 0.6
+        end
+        if dir.Magnitude > 0 then dir = dir.Unit end
+
+        overrideMotion(hrpNow, dir * FLY_SPEED, false)
+        forceCFrameMove(hrpNow, dir, FLY_SPEED * dt)
+
+        local pressing =
+            UserInputService:IsKeyDown(Enum.KeyCode.W) or
+            UserInputService:IsKeyDown(Enum.KeyCode.S) or
+            UserInputService:IsKeyDown(Enum.KeyCode.A) or
+            UserInputService:IsKeyDown(Enum.KeyCode.D) or
+            UserInputService:IsKeyDown(Enum.KeyCode.Space) or
+            UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+
+        if pressing then
+            local moved = (hrpNow.Position - lastPos).Magnitude
+            if moved < 0.05 then stuckTimer += dt else stuckTimer = 0 end
+            if stuckTimer > 0.12 then
+                stuckTimer = 0
+                pcall(function() hrpNow.Anchored = false end)
+                destroyForeignConstraints(charNow)
+                overrideMotion(hrpNow, dir * (FLY_SPEED * 2.5), false)
+                forceCFrameMove(hrpNow, dir, 8)
+            end
+            lastPos = hrpNow.Position
+        else
+            lastPos = hrpNow.Position
+            stuckTimer = 0
+        end
+    end)
+end
+
+-- ===== DỪNG BAY =====
+local function stopFly()
+    if not isFlying then return end
+    clearForces()
+    onCooldown = true
+    task.delay(DASH_COOLDOWN, function() onCooldown = false end)
+end
+
+-- ===== FORCE ESCAPE =====
+local function forceEscape()
+    local char = getChar()
+    local hrp = getHRP()
+    local humanoid = getHumanoid()
+    if not char or not hrp or not humanoid then return end
+
+    if isFlying then stopFly() end
+    if isDashing then dashToken += 1; clearForces() end
+
+    forceEscapeUntil = tick() + 1.5
+    forceOverride(char, hrp, humanoid)
+    lockForbiddenStates(humanoid)
+    unlockJumpState(humanoid)
+    restoreJumpSettings(humanoid)
+
+    local pushDir = (Camera.CFrame.LookVector + Vector3.new(0, 1.5, 0)).Unit
+
+    local attachE = Instance.new("Attachment")
+    attachE.Name = "LongBeoEscapeAttach"
+    attachE.Parent = hrp
+
+    local lvE = Instance.new("LinearVelocity")
+    lvE.Name = "LongBeoEscapeLV"
+    lvE.Attachment0 = attachE
+    lvE.MaxForce = math.huge
+    lvE.VectorVelocity = pushDir * 120
+    lvE.RelativeTo = Enum.ActuatorRelativeTo.World
+    lvE.Parent = hrp
+
+    local escapeConn
+    escapeConn = RunService.Heartbeat:Connect(function()
+        if tick() > forceEscapeUntil then
+            if escapeConn then escapeConn:Disconnect() end
+            pcall(function() lvE:Destroy() attachE:Destroy() end)
+            return
+        end
+        local c = getChar()
+        local h = getHRP()
+        local hum = getHumanoid()
+        if not c or not h or not hum then return end
+        forceOverride(c, h, hum)
+        pcall(function()
+            h.AssemblyLinearVelocity = pushDir * 120
+            h.AssemblyAngularVelocity = Vector3.zero
+        end)
+        if lvE and lvE.Parent then lvE.VectorVelocity = pushDir * 120 end
+        forceCFrameMove(h, pushDir, 6)
+    end)
+
+    task.delay(1.55, function()
+        if escapeConn then escapeConn:Disconnect() escapeConn = nil end
+        pcall(function() lvE:Destroy() attachE:Destroy() end)
+    end)
+end
+
+-- ===== PHÍM C =====
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode ~= DASH_KEY then return end
+    if cDown then return end
+
+    cDown = true
+
+    local now = tick()
+    if (now - lastCRelease) <= DOUBLE_TAP_TIME then
+        forceEscape()
+        return
+    end
+
+    if isFlying or onCooldown then return end
+
+    doDash()
+
+    task.spawn(function()
+        local start = tick()
+        while cDown and (tick() - start) < HOLD_THRESHOLD do task.wait(0.01) end
+        if cDown and not isFlying then startFly() end
+    end)
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode ~= DASH_KEY then return end
+    cDown = false
+    lastCRelease = tick()
+    if isFlying then stopFly() end
+end)
+
+-- ===== KHỞI ĐỘNG =====
+startAntiStun()
+startWalkOverride()
+
+pcall(function()
+    ContextActionService:UnbindAction("Jump")
+end)
+
+LocalPlayer.CharacterAdded:Connect(function(char)
+    dashToken += 1
+    clearForces()
+    onCooldown = false
+    cDown = false
+    lastCRelease = 0
+    forceEscapeUntil = 0
+end)
