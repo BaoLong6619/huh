@@ -40,7 +40,7 @@ local function getNearestPlayerOnScreen()
                     if onScreen then
                         local distance = (rootPos - otherRoot.Position).Magnitude
                         
-                        if distance < 100 then
+                        if distance < 100 then  -- khoảng cách dò người
                             local distanceFromCenter = (Vector2.new(screenPoint.X, screenPoint.Y) - screenCenter).Magnitude
                             
                             if distanceFromCenter < shortestDistance then
@@ -92,7 +92,7 @@ local function teleportToTarget(targetPlayer)
     local targetLookVector = targetRoot.CFrame.LookVector
     
     -- Tính vị trí sau lưng
-    local behindPosition = targetPosition - (targetLookVector * 2.5)
+    local behindPosition = targetPosition - (targetLookVector * 2.5)  --khoảng cách tele sau lưng
     behindPosition = Vector3.new(behindPosition.X, targetPosition.Y, behindPosition.Z)
     
     -- === TELEPORT ===
