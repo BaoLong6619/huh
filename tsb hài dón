@@ -1,11 +1,11 @@
 --[[
-    Long Béo Dash V2.8 — ANTI-STUN TUYỆT ĐỐI
-    - Không bao giờ ở trạng thái Lay (Ragdoll/FallingDown/GettingUp/PlatformStanding)
-    - Không bao giờ ở trạng thái Sit (Seated)
+    Long Béo Dash V2.9 — KHÓA ANIMATION CHẶT
+    - 3 lớp bảo vệ: chặn từ gốc + quét liên tục + vô hiệu hóa nguồn
+    - Không bao giờ ở trạng thái Lay/Sit
     - Nhấn C: Dash | Giữ C: Fly | Thả C: Dừng | Double-tap C: FORCE OUT
-    - Space: nhảy bình thường (không ép)
+    - Space: nhảy bình thường
     - WASD: luôn di chuyển được
-    - Author: Long Béo (V2.8)
+    - Author: Long Béo (V2.9)
 ]]
 
 local Players = game:GetService("Players")
@@ -35,18 +35,16 @@ local HOLD_THRESHOLD = 0.18
 local DOUBLE_TAP_TIME = 0.28
 
 -- ===== STATE PHẢI CHẶN TUYỆT ĐỐI =====
--- Lay (nằm) + Sit + các state khóa
 local FORBIDDEN_STATES = {
-    [Enum.HumanoidStateType.Ragdoll] = true,          -- nằm ragdoll
-    [Enum.HumanoidStateType.FallingDown] = true,      -- ngã
-    [Enum.HumanoidStateType.GettingUp] = true,        -- đang đứng dậy
-    [Enum.HumanoidStateType.PlatformStanding] = true, -- tư thế platform (lay)
-    [Enum.HumanoidStateType.Seated] = true,           -- ngồi
-    [Enum.HumanoidStateType.Climbing] = true,         -- leo
-    [Enum.HumanoidStateType.Dead] = true,             -- chết
+    [Enum.HumanoidStateType.Ragdoll] = true,
+    [Enum.HumanoidStateType.FallingDown] = true,
+    [Enum.HumanoidStateType.GettingUp] = true,
+    [Enum.HumanoidStateType.PlatformStanding] = true,
+    [Enum.HumanoidStateType.Seated] = true,
+    [Enum.HumanoidStateType.Climbing] = true,
+    [Enum.HumanoidStateType.Dead] = true,
 }
 
--- State được phép
 local ALLOWED_STATES = {
     Enum.HumanoidStateType.Running,
     Enum.HumanoidStateType.RunningNoPhysics,
@@ -57,7 +55,6 @@ local ALLOWED_STATES = {
     Enum.HumanoidStateType.Swimming,
 }
 
--- State đang bay lên / rơi → KHÔNG ghi đè velocity Y
 local AIR_STATES = {
     [Enum.HumanoidStateType.Jumping] = true,
     [Enum.HumanoidStateType.Freefall] = true,
@@ -73,7 +70,7 @@ local dashToken = 0
 local antiStunActive = false
 local forceEscapeUntil = 0
 local walkOverrideActive = false
-local lastStandTime = 0
+local animLockActive = false
 
 local lv, ao, attach
 local flyConn
@@ -81,6 +78,8 @@ local antiStunConn
 local stateConn
 local animConn
 local walkOverrideConn
+local animScanConn
+local animRenderConn
 local lastPos
 local stuckTimer = 0
 
@@ -110,7 +109,7 @@ local function getControlPart()
     return hrp, char
 end
 
--- ===== TÍNH HƯỚNG DI CHUYỂN TỪ WASD + CAMERA =====
+-- ===== TÍNH HƯỚNG DI CHUYỂN =====
 local function getMoveDirection()
     local dir = Vector3.zero
     local camCF = Camera.CFrame
@@ -168,45 +167,197 @@ local function destroyForeignConstraints(char)
     return destroyed
 end
 
--- ===== PHÁ ANIMATION =====
-local function breakAnimation(char)
-    if not char then return end
-    local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+-- ============================================================
+-- ===== KHÓA ANIMATION — 3 LỚP BẢO VỆ =====
+-- ============================================================
+
+-- LỚP 1: STOP + DESTROY tất cả track đang chạy
+-- (Destroy mạnh hơn Stop: track không thể Play lại)
+local function killAllAnimationTracks(humanoid)
     if not humanoid then return end
     local animator = humanoid:FindFirstChildOfClass("Animator")
-    if animator then
-        for _, track in ipairs(animator:GetPlayingAnimationTracks()) do
+    if not animator then return end
+
+    -- Duyệt bản copy vì Destroy có thể thay đổi danh sách
+    local tracks = animator:GetPlayingAnimationTracks()
+    for i = 1, #tracks do
+        local track = tracks[i]
+        if track then
             pcall(function()
                 track:Stop(0)
-                track.Priority = Enum.AnimationPriority.Core
                 track:AdjustWeight(0, 0)
+                track.Priority = Enum.AnimationPriority.Core
+            end)
+            -- Destroy track (không chỉ Stop) → không thể Play lại
+            pcall(function()
+                track:Destroy()
             end)
         end
     end
-    local animate = char:FindFirstChild("Animate")
-    if animate and animate:IsA("LocalScript") then
-        pcall(function() animate.Disabled = true end)
+
+    -- Cũng quét các AnimationTrack chưa play nhưng đã Load
+    for _, desc in ipairs(animator:GetDescendants()) do
+        if desc:IsA("AnimationTrack") then
+            pcall(function()
+                desc:Stop(0)
+                desc:Destroy()
+            end)
+        end
     end
 end
 
--- ===== CHẶN TUYỆT ĐỐI STATE LAY / SIT =====
--- Gọi mỗi khi có Character mới + mỗi frame (để chắc chắn)
+-- LỚP 2: VÔ HIỆU HÓA NGUỒN ANIMATION
+-- - Animate LocalScript: Disabled + Destroy
+-- - Animator: Destroy rồi tạo Animator rỗng
+-- - AnimationController: Destroy
+local function disableAnimationSources(char)
+    if not char then return end
+
+    -- 1) Animate script (mặc định của Roblox)
+    local animate = char:FindFirstChild("Animate")
+    if animate then
+        pcall(function()
+            if animate:IsA("LocalScript") or animate:IsA("Script") then
+                animate.Disabled = true
+            end
+            animate:Destroy()
+        end)
+    end
+
+    -- 2) AnimationController (nếu có)
+    for _, desc in ipairs(char:GetDescendants()) do
+        if desc:IsA("AnimationController") then
+            pcall(function() desc:Destroy() end)
+        end
+    end
+
+    -- 3) Animator: destroy rồi tạo Animator rỗng
+    local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+    if humanoid then
+        local animator = humanoid:FindFirstChildOfClass("Animator")
+        if animator then
+            pcall(function() animator:Destroy() end)
+        end
+        -- Tạo Animator mới rỗng (không có animation nào)
+        local newAnimator = Instance.new("Animator")
+        newAnimator.Name = "LongBeoEmptyAnimator"
+        newAnimator.Parent = humanoid
+
+        -- Hook AnimationPlayed trên Animator mới
+        newAnimator.AnimationPlayed:Connect(function(track)
+            pcall(function()
+                track:Stop(0)
+                track:AdjustWeight(0, 0)
+                track.Priority = Enum.AnimationPriority.Core
+                track:Destroy()
+            end)
+        end)
+    end
+
+    -- 4) Xóa tất cả Animation object trong char (một số game gắn Animation vào char)
+    for _, desc in ipairs(char:GetDescendants()) do
+        if desc:IsA("Animation") then
+            pcall(function() desc:Destroy() end)
+        end
+    end
+end
+
+-- LỚP 3: QUÉT LIÊN TỤC + CHẶN STATE KÍCH HOẠT ANIMATION
+local function lockAnimation(char)
+    if not char then return end
+    local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+    if not humanoid then return end
+
+    -- Quét + destroy mọi track đang chạy
+    killAllAnimationTracks(humanoid)
+
+    -- Vô hiệu hóa nguồn animation
+    disableAnimationSources(char)
+
+    -- Chặn state có thể kích hoạt animation
+    for state, _ in pairs(FORBIDDEN_STATES) do
+        pcall(function() humanoid:SetStateEnabled(state, false) end)
+    end
+end
+
+-- ===== BẬT KHÓA ANIMATION LIÊN TỤC =====
+local function startAnimLock()
+    if animLockActive then return end
+    animLockActive = true
+
+    -- Quét ở Heartbeat (sau physics)
+    animScanConn = RunService.Heartbeat:Connect(function()
+        local char = getChar()
+        if not char then return end
+        local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+        if not humanoid then return end
+
+        -- Quét + destroy track mỗi frame
+        killAllAnimationTracks(humanoid)
+
+        -- Đảm bảo Animate script bị disable
+        local animate = char:FindFirstChild("Animate")
+        if animate then
+            pcall(function()
+                if animate:IsA("LocalScript") or animate:IsA("Script") then
+                    animate.Disabled = true
+                end
+            end)
+        end
+
+        -- Đảm bảo Animator rỗng tồn tại
+        local animator = humanoid:FindFirstChildOfClass("Animator")
+        if animator and animator.Name ~= "LongBeoEmptyAnimator" then
+            pcall(function() animator:Destroy() end)
+            local newAnimator = Instance.new("Animator")
+            newAnimator.Name = "LongBeoEmptyAnimator"
+            newAnimator.Parent = humanoid
+            newAnimator.AnimationPlayed:Connect(function(track)
+                pcall(function()
+                    track:Stop(0)
+                    track:AdjustWeight(0, 0)
+                    track.Priority = Enum.AnimationPriority.Core
+                    track:Destroy()
+                end)
+            end)
+        end
+
+        -- Đảm bảo state lay/sit bị khóa
+        for state, _ in pairs(FORBIDDEN_STATES) do
+            pcall(function() humanoid:SetStateEnabled(state, false) end)
+        end
+    end)
+
+    -- Quét ở RenderStepped (trước physics) — bắt sớm hơn
+    animRenderConn = RunService.RenderStepped:Connect(function()
+        local char = getChar()
+        if not char then return end
+        local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+        if not humanoid then return end
+        killAllAnimationTracks(humanoid)
+    end)
+end
+
+local function stopAnimLock()
+    animLockActive = false
+    if animScanConn then animScanConn:Disconnect() animScanConn = nil end
+    if animRenderConn then animRenderConn:Disconnect() animRenderConn = nil end
+end
+
+-- ============================================================
+-- ===== STATE / STUN =====
+-- ============================================================
+
 local function lockForbiddenStates(humanoid)
     if not humanoid then return end
     for state, _ in pairs(FORBIDDEN_STATES) do
-        pcall(function()
-            humanoid:SetStateEnabled(state, false)
-        end)
+        pcall(function() humanoid:SetStateEnabled(state, false) end)
     end
-    -- Đảm bảo các state cho phép vẫn enabled
     for state, _ in pairs(ALLOWED_STATES) do
-        pcall(function()
-            humanoid:SetStateEnabled(state, true)
-        end)
+        pcall(function() humanoid:SetStateEnabled(state, true) end)
     end
 end
 
--- ===== MỞ KHÓA STATE NHẢY =====
 local function unlockJumpState(humanoid)
     if not humanoid then return end
     pcall(function()
@@ -218,7 +369,6 @@ local function unlockJumpState(humanoid)
     end)
 end
 
--- ===== KHÔI PHỤC THÔNG SỐ NHẢY =====
 local function restoreJumpSettings(humanoid)
     if not humanoid then return end
     pcall(function()
@@ -232,51 +382,33 @@ local function restoreJumpSettings(humanoid)
     end)
 end
 
--- ===== ÉP ĐỨNG DẬY (THOÁT LAY/SIT) =====
--- Nếu state hiện tại là lay/sit → ép về Running/Physics
--- Nếu CFrame nghiêng → ép thẳng đứng
+-- ===== ÉP ĐỨNG DẬY =====
 local function forceStandUp(char, hrp, humanoid)
     if not char or not hrp or not humanoid then return false end
     local did = false
 
-    -- 1) State lay/sit → ép về Physics (đứng)
     local state = humanoid:GetState()
     if FORBIDDEN_STATES[state] then
-        pcall(function()
-            humanoid:ChangeState(Enum.HumanoidStateType.Physics)
-        end)
-        pcall(function()
-            humanoid:ChangeState(Enum.HumanoidStateType.Running)
-        end)
+        pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+        pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Running) end)
         did = true
     end
 
-    -- 2) PlatformStand = true (tư thế lay) → tắt
     if humanoid.PlatformStand == true then
-        pcall(function()
-            humanoid.PlatformStand = false
-        end)
+        pcall(function() humanoid.PlatformStand = false end)
         did = true
     end
 
-    -- 3) Sit = true → tắt
     if humanoid.Sit == true then
-        pcall(function()
-            humanoid.Sit = false
-        end)
+        pcall(function() humanoid.Sit = false end)
         did = true
     end
 
-    -- 4) SeatPart (đang ngồi ghế) → gỡ
     if humanoid.SeatPart then
-        pcall(function()
-            humanoid.SeatPart = nil
-        end)
+        pcall(function() humanoid.SeatPart = nil end)
         did = true
     end
 
-    -- 5) CFrame nghiêng (nằm) → ép thẳng đứng
-    --    Kiểm tra UpVector của HRP: nếu không gần (0,1,0) → đang nằm
     local up = hrp.CFrame.UpVector
     if up.Y < 0.7 then
         pcall(function()
@@ -296,18 +428,15 @@ local function forceOverride(char, hrp, humanoid)
     local did = false
 
     if destroyForeignConstraints(char) then did = true end
-    breakAnimation(char)
+
+    -- KHÓA ANIMATION (3 lớp)
+    lockAnimation(char)
     did = true
 
-    -- Ép đứng dậy nếu đang lay/sit
     if forceStandUp(char, hrp, humanoid) then did = true end
-
-    -- Khóa state lay/sit mỗi lần gọi (chống game bật lại)
     lockForbiddenStates(humanoid)
 
-    pcall(function()
-        humanoid.WalkSpeed = WALK_SPEED
-    end)
+    pcall(function() humanoid.WalkSpeed = WALK_SPEED end)
 
     pcall(function()
         if hrp.Anchored then hrp.Anchored = false; did = true end
@@ -359,18 +488,14 @@ local function startWalkOverride()
         local hum = getHumanoid()
         if not char or not hrp or not hum then return end
 
-        -- ===== LUÔN KHÓA STATE LAY/SIT + MỞ KHÓA NHẢY =====
         lockForbiddenStates(hum)
         unlockJumpState(hum)
         restoreJumpSettings(hum)
-
-        -- ===== LUÔN ÉP ĐỨNG (chống lay/sit) =====
         forceStandUp(char, hrp, hum)
 
         local moveDir = getMoveDirection()
         local pressing = moveDir.Magnitude > 0.01
 
-        -- Phát hiện game khóa di chuyển
         local locked = false
         if hum.WalkSpeed <= 0.5 then locked = true end
         if hum.PlatformStand == true then locked = true end
@@ -390,7 +515,6 @@ local function startWalkOverride()
             return
         end
 
-        -- ===== GAME ĐANG KHÓA → ÉP DI CHUYỂN =====
         forceOverride(char, hrp, hum)
         pcall(function() hum.PlatformStand = false end)
         pcall(function() hum.Sit = false end)
@@ -413,21 +537,18 @@ local function startAntiStun()
     if antiStunActive then return end
     antiStunActive = true
 
-    -- Hook state cho nhân vật hiện tại
     local function hookCharacter(char)
         local hum = char and char:FindFirstChildWhichIsA("Humanoid")
         if not hum then return end
 
-        -- Khóa state lay/sit ngay
         lockForbiddenStates(hum)
         unlockJumpState(hum)
         restoreJumpSettings(hum)
+        lockAnimation(char)
 
-        -- StateChanged: nếu game ép state lay/sit → đổi ngược ngay
         if stateConn then stateConn:Disconnect() end
         stateConn = hum.StateChanged:Connect(function(old, new)
             if FORBIDDEN_STATES[new] then
-                -- Đổi ngược ngay trong cùng frame
                 pcall(function()
                     hum:ChangeState(Enum.HumanoidStateType.Physics)
                     hum:ChangeState(Enum.HumanoidStateType.Running)
@@ -436,41 +557,24 @@ local function startAntiStun()
                 end)
             end
         end)
-
-        -- Hook Animator
-        if animConn then animConn:Disconnect() end
-        local animator = hum:FindFirstChildOfClass("Animator")
-        if animator then
-            animConn = animator.AnimationPlayed:Connect(function(track)
-                pcall(function()
-                    track:Stop(0)
-                    track:AdjustWeight(0, 0)
-                    track.Priority = Enum.AnimationPriority.Core
-                end)
-            end)
-        end
     end
 
-    -- Hook nhân vật hiện tại
     if getChar() then hookCharacter(getChar()) end
 
-    -- Hook khi có nhân vật mới
     LocalPlayer.CharacterAdded:Connect(function(char)
         task.wait(0.05)
         hookCharacter(char)
     end)
 
-    -- Vòng lặp Heartbeat: kiểm tra liên tục
     antiStunConn = RunService.Heartbeat:Connect(function()
         local char = getChar()
         local hrp = getHRP()
         local hum = getHumanoid()
         if not char or not hrp or not hum then return end
 
-        -- Luôn khóa state lay/sit (chống game bật lại)
         lockForbiddenStates(hum)
+        lockAnimation(char)
 
-        -- Luôn ép đứng nếu đang lay/sit (kể cả không bị stun)
         local state = hum:GetState()
         local isForbidden = FORBIDDEN_STATES[state] == true
         local isPlatformStand = hum.PlatformStand == true
@@ -480,7 +584,6 @@ local function startAntiStun()
             forceStandUp(char, hrp, hum)
         end
 
-        -- Phát hiện stun khác
         local stunned = false
         if hum.WalkSpeed <= 0.5 then stunned = true end
         if isForbidden then stunned = true end
@@ -497,7 +600,6 @@ end
 local function stopAntiStun()
     antiStunActive = false
     if stateConn then stateConn:Disconnect() stateConn = nil end
-    if animConn then animConn:Disconnect() animConn = nil end
     if antiStunConn then antiStunConn:Disconnect() antiStunConn = nil end
 end
 
@@ -604,7 +706,6 @@ local function startFly()
         if not charNow or not hrpNow or not humanoidNow then clearForces() return end
 
         forceOverride(charNow, hrpNow, humanoidNow)
-        -- Khi bay: PlatformStand = true để LinearVelocity điều khiển
         pcall(function() humanoidNow.PlatformStand = true end)
         pcall(function() humanoidNow.Sit = false end)
 
@@ -675,6 +776,7 @@ local function forceEscape()
     lockForbiddenStates(humanoid)
     unlockJumpState(humanoid)
     restoreJumpSettings(humanoid)
+    lockAnimation(char)
 
     local pushDir = (Camera.CFrame.LookVector + Vector3.new(0, 1.5, 0)).Unit
 
@@ -751,6 +853,7 @@ end)
 -- ===== KHỞI ĐỘNG =====
 startAntiStun()
 startWalkOverride()
+startAnimLock()
 
 pcall(function()
     ContextActionService:UnbindAction("Jump")
@@ -763,4 +866,7 @@ LocalPlayer.CharacterAdded:Connect(function(char)
     cDown = false
     lastCRelease = 0
     forceEscapeUntil = 0
+
+    task.wait(0.05)
+    lockAnimation(char)
 end)
