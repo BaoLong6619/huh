@@ -3,6 +3,7 @@
     - Nhấn C: Dash
     - Giữ C: Fly
     - Thả C: Dừng Fly
+    - Nhấn V: Bật/Tắt Auto Dash
     - Tự động dash khi mất máu (dù chỉ 1 HP)
     - LinearVelocity + AlignOrientation
     - Author: Long Béo (modified)
@@ -28,11 +29,12 @@ local FLY_UP_DOWN = 45
 local HOLD_THRESHOLD = 0.18
 
 -- ===== CẤU HÌNH AUTO DASH =====
-local AUTO_DASH_ENABLED = true
-local AUTO_DASH_SPEED = 120        -- tốc độ dash tự động (nhanh hơn dash thường)
-local AUTO_DASH_TIME = 0.22        -- thời gian dash tự động
-local AUTO_DASH_COOLDOWN = 0.35    -- cooldown riêng cho auto dash
-local AUTO_DASH_HORIZONTAL_ONLY = true  -- true = chỉ dash ngang (tránh rơi xuống void)
+local AUTO_TOGGLE_KEY = Enum.KeyCode.V
+local AUTO_DASH_ENABLED = true         -- mặc định bật
+local AUTO_DASH_SPEED = 120
+local AUTO_DASH_TIME = 0.22
+local AUTO_DASH_COOLDOWN = 0.35
+local AUTO_DASH_HORIZONTAL_ONLY = true
 
 local isDashing = false
 local isFlying = false
@@ -48,6 +50,51 @@ local lastCharacter = nil
 local lv, ao, attach
 local flyConn
 local dashToken = 0
+
+-- ===== THÔNG BÁO =====
+local function notify(text, color)
+    -- Hiện thông báo trên màn hình (nếu executor hỗ trợ)
+    if setclipboard then
+        -- không dùng clipboard, chỉ in ra console
+    end
+    print("[AutoDash] " .. text)
+
+    -- Thử hiện thông báo bằng StaterGui (chỉ hoạt động nếu có)
+    pcall(function()
+        local screenGui = LocalPlayer.PlayerGui:FindFirstChild("AutoDashNotify")
+        if not screenGui then
+            screenGui = Instance.new("ScreenGui")
+            screenGui.Name = "AutoDashNotify"
+            screenGui.ResetOnSpawn = false
+            screenGui.Parent = LocalPlayer.PlayerGui
+        end
+
+        local label = screenGui:FindFirstChild("Label")
+        if not label then
+            label = Instance.new("TextLabel")
+            label.Name = "Label"
+            label.Size = UDim2.new(0, 300, 0, 40)
+            label.Position = UDim2.new(0.5, -150, 0, 20)
+            label.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+            label.BackgroundTransparency = 0.4
+            label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
+            label.TextScaled = true
+            label.Font = Enum.Font.GothamBold
+            label.Text = text
+            label.Parent = screenGui
+        else
+            label.Text = text
+            label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
+            label.Visible = true
+        end
+
+        task.delay(1.5, function()
+            if label and label.Parent then
+                label.Visible = false
+            end
+        end)
+    end)
+end
 
 -- ===== LẤY ĐỐI TƯỢNG ĐIỀU KHIỂN =====
 local function getControlPart()
@@ -179,11 +226,9 @@ end
 -- ===== AUTO DASH KHI MẤT MÁU =====
 local function getRandomEscapeDirection()
     if AUTO_DASH_HORIZONTAL_ONLY then
-        -- Chọn hướng ngang ngẫu nhiên (tránh rơi xuống void)
         local angle = math.random() * math.pi * 2
         return Vector3.new(math.cos(angle), 0.15, math.sin(angle))
     else
-        -- Hướng 3D ngẫu nhiên
         local v = Vector3.new(
             math.random() - 0.5,
             math.random() * 0.6 + 0.1,
@@ -228,7 +273,6 @@ local function bindHealthWatch(character)
         local prev = lastHealth or newHealth
         lastHealth = newHealth
 
-        -- Mất máu dù chỉ 1 HP
         if newHealth < prev then
             doAutoDash()
         end
@@ -338,6 +382,20 @@ UserInputService.InputEnded:Connect(function(input)
     end
 end)
 
+-- ===== PHÍM V: BẬT/TẮT AUTO DASH =====
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode ~= AUTO_TOGGLE_KEY then return end
+
+    AUTO_DASH_ENABLED = not AUTO_DASH_ENABLED
+
+    if AUTO_DASH_ENABLED then
+        notify("AUTO DASH: BẬT", Color3.fromRGB(0, 255, 0))
+    else
+        notify("AUTO DASH: TẮT", Color3.fromRGB(255, 0, 0))
+    end
+end)
+
 -- ===== GẮN THEO DÕI MÁU KHI CÓ CHARACTER =====
 local function onCharacter(character)
     dashToken += 1
@@ -355,3 +413,6 @@ LocalPlayer.CharacterAdded:Connect(onCharacter)
 if LocalPlayer.Character then
     onCharacter(LocalPlayer.Character)
 end
+
+-- Thông báo khởi động
+notify("Loaded! C = Dash/Fly | V = Auto " .. (AUTO_DASH_ENABLED and "ON" or "OFF"), Color3.fromRGB(0, 200, 255))
