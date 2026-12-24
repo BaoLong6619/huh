@@ -1,0 +1,357 @@
+--[[
+    Long Béo Dash V2 + Auto Escape
+    - Nhấn C: Dash
+    - Giữ C: Fly
+    - Thả C: Dừng Fly
+    - Tự động dash khi mất máu (dù chỉ 1 HP)
+    - LinearVelocity + AlignOrientation
+    - Author: Long Béo (modified)
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- ===== CẤU HÌNH =====
+local DASH_KEY = Enum.KeyCode.C
+local DASH_SPEED = 90
+local DASH_TIME = 0.28
+local DASH_COOLDOWN = 0.45
+local DASH_UP_BIAS = 0.12
+
+local FLY_SPEED = 70
+local FLY_UP_DOWN = 45
+
+local HOLD_THRESHOLD = 0.18
+
+-- ===== CẤU HÌNH AUTO DASH =====
+local AUTO_DASH_ENABLED = true
+local AUTO_DASH_SPEED = 120        -- tốc độ dash tự động (nhanh hơn dash thường)
+local AUTO_DASH_TIME = 0.22        -- thời gian dash tự động
+local AUTO_DASH_COOLDOWN = 0.35    -- cooldown riêng cho auto dash
+local AUTO_DASH_HORIZONTAL_ONLY = true  -- true = chỉ dash ngang (tránh rơi xuống void)
+
+local isDashing = false
+local isFlying = false
+local onCooldown = false
+local holdTimer = 0
+local cDown = false
+
+local autoOnCooldown = false
+local lastHealth = nil
+local healthConn = nil
+local lastCharacter = nil
+
+local lv, ao, attach
+local flyConn
+local dashToken = 0
+
+-- ===== LẤY ĐỐI TƯỢNG ĐIỀU KHIỂN =====
+local function getControlPart()
+    local char = LocalPlayer.Character
+    if not char then return nil, nil end
+
+    local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+
+    if humanoid and humanoid.SeatPart then
+        local seat = humanoid.SeatPart
+        local model = seat.Parent
+
+        while model and not model:IsA("Model") do
+            model = model.Parent
+        end
+
+        if model then
+            return model.PrimaryPart or seat, model
+        end
+
+        return seat, nil
+    end
+
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    return hrp, char
+end
+
+-- ===== DỌN LỰC =====
+local function clearForces()
+    if flyConn then
+        flyConn:Disconnect()
+        flyConn = nil
+    end
+
+    if lv then lv:Destroy() lv = nil end
+    if ao then ao:Destroy() ao = nil end
+    if attach then attach:Destroy() attach = nil end
+
+    local char = LocalPlayer.Character
+    if char then
+        local humanoid = char:FindFirstChildWhichIsA("Humanoid")
+        if humanoid then
+            humanoid.PlatformStand = false
+        end
+    end
+
+    isDashing = false
+    isFlying = false
+end
+
+-- ===== TẠO LỰC =====
+local function attachForces(part, model)
+    attach = Instance.new("Attachment")
+    attach.Name = "LongBeoDashAttach"
+    attach.Parent = part
+
+    lv = Instance.new("LinearVelocity")
+    lv.Name = "LongBeoDashLV"
+    lv.MaxForce = math.huge
+    lv.VectorVelocity = Vector3.zero
+    lv.RelativeTo = Enum.ActuatorRelativeTo.World
+    lv.Attachment0 = attach
+    lv.Parent = part
+
+    ao = Instance.new("AlignOrientation")
+    ao.Name = "LongBeoDashAO"
+    ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    ao.Attachment0 = attach
+    ao.CFrame = part.CFrame
+    ao.MaxTorque = 1e6
+    ao.Responsiveness = 50
+    ao.Parent = part
+
+    local char = LocalPlayer.Character
+    local humanoid = char and char:FindFirstChildWhichIsA("Humanoid")
+
+    if humanoid and not model then
+        humanoid.PlatformStand = true
+    end
+end
+
+-- ===== DASH (chung) =====
+local function doDashCustom(speed, duration, cooldown, direction)
+    if isDashing or isFlying or onCooldown then return end
+
+    local part, model = getControlPart()
+    if not part or not part.Parent then return end
+
+    isDashing = true
+    dashToken += 1
+    local currentToken = dashToken
+
+    attachForces(part, model)
+
+    local dir
+
+    if direction then
+        dir = direction.Unit
+    else
+        local look = Camera.CFrame.LookVector
+        dir = (look + Vector3.new(0, DASH_UP_BIAS, 0)).Unit
+    end
+
+    lv.VectorVelocity = dir * speed
+
+    task.delay(duration, function()
+        if currentToken ~= dashToken then return end
+        if not isDashing then return end
+
+        if lv then
+            lv.VectorVelocity = Vector3.zero
+        end
+
+        clearForces()
+
+        onCooldown = true
+
+        task.delay(cooldown, function()
+            onCooldown = false
+        end)
+    end)
+end
+
+-- ===== DASH THƯỜNG =====
+local function doDash()
+    doDashCustom(DASH_SPEED, DASH_TIME, DASH_COOLDOWN, nil)
+end
+
+-- ===== AUTO DASH KHI MẤT MÁU =====
+local function getRandomEscapeDirection()
+    if AUTO_DASH_HORIZONTAL_ONLY then
+        -- Chọn hướng ngang ngẫu nhiên (tránh rơi xuống void)
+        local angle = math.random() * math.pi * 2
+        return Vector3.new(math.cos(angle), 0.15, math.sin(angle))
+    else
+        -- Hướng 3D ngẫu nhiên
+        local v = Vector3.new(
+            math.random() - 0.5,
+            math.random() * 0.6 + 0.1,
+            math.random() - 0.5
+        )
+        return v.Magnitude > 0 and v.Unit or Vector3.new(1, 0, 0)
+    end
+end
+
+local function doAutoDash()
+    if not AUTO_DASH_ENABLED then return end
+    if autoOnCooldown then return end
+    if isFlying then return end
+
+    autoOnCooldown = true
+
+    local dir = getRandomEscapeDirection()
+    doDashCustom(AUTO_DASH_SPEED, AUTO_DASH_TIME, AUTO_DASH_COOLDOWN, dir)
+
+    task.delay(AUTO_DASH_COOLDOWN, function()
+        autoOnCooldown = false
+    end)
+end
+
+-- ===== THEO DÕI MÁU =====
+local function bindHealthWatch(character)
+    if healthConn then
+        healthConn:Disconnect()
+        healthConn = nil
+    end
+
+    lastCharacter = character
+
+    local humanoid = character:WaitForChild("Humanoid", 5)
+    if not humanoid then return end
+
+    lastHealth = humanoid.Health
+
+    healthConn = humanoid.HealthChanged:Connect(function(newHealth)
+        if lastCharacter ~= character then return end
+
+        local prev = lastHealth or newHealth
+        lastHealth = newHealth
+
+        -- Mất máu dù chỉ 1 HP
+        if newHealth < prev then
+            doAutoDash()
+        end
+    end)
+end
+
+-- ===== BẮT ĐẦU BAY =====
+local function startFly()
+    if isFlying then return end
+
+    local part, model = getControlPart()
+    if not part or not part.Parent then return end
+
+    dashToken += 1
+
+    if isDashing then
+        clearForces()
+    end
+
+    isDashing = false
+    isFlying = true
+
+    attachForces(part, model)
+
+    flyConn = RunService.RenderStepped:Connect(function()
+        if not isFlying or not lv or not lv.Parent then
+            clearForces()
+            return
+        end
+
+        local dir = Camera.CFrame.LookVector
+
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+            dir += Vector3.new(0, 1, 0) * (FLY_UP_DOWN / FLY_SPEED)
+        end
+
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+            dir -= Vector3.new(0, 1, 0) * (FLY_UP_DOWN / FLY_SPEED)
+        end
+
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+            dir -= Camera.CFrame.RightVector * 0.6
+        end
+
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+            dir += Camera.CFrame.RightVector * 0.6
+        end
+
+        if dir.Magnitude > 0 then
+            dir = dir.Unit
+        end
+
+        lv.VectorVelocity = dir * FLY_SPEED
+
+        if ao then
+            ao.CFrame = part.CFrame
+        end
+    end)
+end
+
+-- ===== DỪNG BAY =====
+local function stopFly()
+    if not isFlying then return end
+
+    clearForces()
+
+    onCooldown = true
+
+    task.delay(DASH_COOLDOWN, function()
+        onCooldown = false
+    end)
+end
+
+-- ===== PHÍM C =====
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode ~= DASH_KEY then return end
+    if cDown then return end
+
+    cDown = true
+    holdTimer = 0
+
+    if isFlying or onCooldown then return end
+
+    doDash()
+
+    task.spawn(function()
+        local start = tick()
+
+        while cDown and (tick() - start) < HOLD_THRESHOLD do
+            task.wait(0.01)
+        end
+
+        if cDown and not isFlying then
+            startFly()
+        end
+    end)
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode ~= DASH_KEY then return end
+
+    cDown = false
+
+    if isFlying then
+        stopFly()
+    end
+end)
+
+-- ===== GẮN THEO DÕI MÁU KHI CÓ CHARACTER =====
+local function onCharacter(character)
+    dashToken += 1
+    clearForces()
+
+    onCooldown = false
+    autoOnCooldown = false
+    cDown = false
+
+    bindHealthWatch(character)
+end
+
+LocalPlayer.CharacterAdded:Connect(onCharacter)
+
+if LocalPlayer.Character then
+    onCharacter(LocalPlayer.Character)
+end
