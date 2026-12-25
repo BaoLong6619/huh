@@ -1,8 +1,10 @@
 -- 📜 NỘI DUNG CHI TIẾT ĐẦY ĐỦ: SCRIPT TỐC ĐỘ SIÊU CAO (LẮNG NGHE TỪ HỆ THỐNG VẬT LÝ STEPPED) ⚡
+-- ấn J để đổi chế độ auto jump bật/tắt
 
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
+local ContextActionService = game:GetService("ContextActionService")
 
 local player = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
@@ -20,56 +22,105 @@ local connection = nil
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
-local function startUltraFastSweep()
+-- Biến trạng thái
+local armedRightClick = false      -- Chuột phải đã ấn 1 lần, chờ chạm đất để nhảy lực 70
+local limitSpace = false            -- J bật: giới hạn Space 0.5s
+local spaceHolding = false
+local spaceHoldStart = 0
+
+local function startSweep(forceOverride, autoStopAfterLand)
     if connection then connection:Disconnect() end
     
-    -- 🚀 Chuyển sang Stepped: Chạy ngay TRƯỚC KHI hệ thống vật lý tính toán
     connection = RunService.Stepped:Connect(function()
         if not character or not hrp or not humanoid or humanoid.Health <= 0 then return end
         
         rayParams.FilterDescendantsInstances = {character}
         
-        -- 📏 Mở rộng độ dài quét nhẹ (3.4 studs) để bắt điểm chạm đất sớm nhất
         local result = workspace:Raycast(hrp.Position, Vector3.new(0, -3.4, 0), rayParams)
 
         if result then
-            local jumpForce = humanoid.UseJumpPower and humanoid.JumpPower or math.sqrt(2 * workspace.Gravity * humanoid.JumpHeight)
+            local jumpForce
+            if forceOverride then
+                jumpForce = forceOverride
+            else
+                jumpForce = humanoid.UseJumpPower and humanoid.JumpPower or math.sqrt(2 * workspace.Gravity * humanoid.JumpHeight)
+            end
             
-            -- ⚡ Can thiệp trực tiếp vào Vector Vận Tốc ngay tại chu kỳ Physics
             hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, jumpForce, hrp.AssemblyLinearVelocity.Z)
+            
+            -- Nếu là chế độ "armed" (chuột phải 1 lần) thì nhảy xong tự tắt
+            if autoStopAfterLand then
+                armedRightClick = false
+                stopSweep()
+            end
         end
     end)
 end
 
-local function stopUltraFastSweep()
+function stopSweep()
     if connection then
         connection:Disconnect()
         connection = nil
     end
 end
 
--- ⌨️ Bắt sự kiện NHẤN Space (Giữ Space để BẬT)
+-- 🖱️ CHẶN INPUT CHUỘT PHẢI VÀO GAME
+ContextActionService:BindAction("BlockRightClick", function()
+    return Enum.ContextActionResult.Sink
+end, false, Enum.UserInputType.MouseButton2)
+
+-- 🖱️ CHUỘT PHẢI: ẤN 1 LẦN -> CHỜ CHẠM ĐẤT RỒI NHẢY LỰC 70 (KHÔNG CẦN GIỮ)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType == Enum.UserInputType.MouseButton2 then
+        if not armedRightClick then
+            armedRightClick = true
+            -- Bắt đầu sweep với lực 70, tự tắt sau khi nhảy
+            startSweep(70, true)
+        end
+    end
+end)
+
+-- ⌨️ SPACE: Giữ Space để BẬT nhảy cao (lực mặc định)
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if gameProcessed then return end
     if input.KeyCode == Enum.KeyCode.Space then
-        startUltraFastSweep()
+        if not armedRightClick then
+            spaceHolding = true
+            spaceHoldStart = tick()
+            startSweep()
+        end
     end
 end)
 
--- ⌨️ Bắt sự kiện THẢ Space (Thả Space là TẮT)
 UserInputService.InputEnded:Connect(function(input, gameProcessed)
     if input.KeyCode == Enum.KeyCode.Space then
-        stopUltraFastSweep()
+        spaceHolding = false
+        if not armedRightClick then
+            stopSweep()
+        end
     end
 end)
 
+-- ⌨️ J: BẬT/TẮT chế độ giới hạn Space 0.5s
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.J then
+        limitSpace = not limitSpace
+    end
+end)
 
-
-
-
-
-
-
+-- 🔄 Kiểm tra giới hạn Space 0.5s mỗi frame
+RunService.Heartbeat:Connect(function()
+    if limitSpace and spaceHolding then
+        if tick() - spaceHoldStart > 0.5 then
+            -- Giữ quá 0.5s -> tắt auto nhảy
+            spaceHolding = false
+            if not armedRightClick then
+                stopSweep()
+            end
+        end
+    end
+end)
 
 
 
@@ -167,9 +218,8 @@ local function setupGui(char)
             enabled = not enabled
             statusLabel.Text = enabled and "Trạng thái: Bật [Y]" or "Trạng thái: Tắt [Y]"
             statusLabel.TextColor3 = enabled and Color3.fromRGB(0, 255, 0) or Color3.fromRGB(255, 0, 0)
-        elseif input.UserInputType == Enum.UserInputType.MouseButton2 and enabled then
+        elseif input.KeyCode == Enum.KeyCode.E and enabled then
             if waitingForTouch then
-                -- Hủy chờ
                 if waitingThread then
                     task.cancel(waitingThread)
                     waitingThread = nil
