@@ -1,0 +1,144 @@
+-- LocalScript: DigitalClock
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- XÓA ĐỒNG HỒ CŨ NẾU CÓ
+local oldGui = playerGui:FindFirstChild("ClockGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+-- Tạo ScreenGui
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ClockGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 999999  -- 👈 LUÔN HIỆN LÊN TRÊN CÙNG
+screenGui.Parent = playerGui
+
+-- ============ FRAME CHÍNH ============
+local frame = Instance.new("Frame")
+frame.Name = "ClockFrame"
+frame.Size = UDim2.new(0, 200, 0, 76)
+frame.Position = UDim2.new(1, -400, 0, 15) -- 👈 Dịch sang trái
+frame.BackgroundColor3 = Color3.fromRGB(18, 18, 24)
+frame.BackgroundTransparency = 0.15
+frame.BorderSizePixel = 0
+frame.ClipsDescendants = true
+frame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+-- Nền gradient
+local gradient = Instance.new("UIGradient")
+gradient.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(22, 22, 30)),
+	ColorSequenceKeypoint.new(0.5, Color3.fromRGB(28, 24, 38)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(20, 26, 34)),
+})
+gradient.Rotation = 45
+gradient.Parent = frame
+
+-- Viền neon
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(0, 255, 200)
+stroke.Thickness = 1.5
+stroke.Transparency = 0.1
+stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+stroke.Parent = frame
+
+-- Glow nhẹ
+local glowStroke = Instance.new("UIStroke")
+glowStroke.Color = Color3.fromRGB(0, 255, 200)
+glowStroke.Thickness = 4
+glowStroke.Transparency = 0.75
+glowStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+glowStroke.Parent = frame
+
+-- Vạch accent
+local accentBar = Instance.new("Frame")
+accentBar.Name = "AccentBar"
+accentBar.Size = UDim2.new(0, 3, 0, 42)
+accentBar.Position = UDim2.new(0, 6, 0.5, -21)
+accentBar.BackgroundColor3 = Color3.fromRGB(0, 255, 200)
+accentBar.BorderSizePixel = 0
+accentBar.Parent = frame
+
+local accentCorner = Instance.new("UICorner")
+accentCorner.CornerRadius = UDim.new(1, 0)
+accentCorner.Parent = accentBar
+
+-- ============ LABEL GIỜ ============
+local timeLabel = Instance.new("TextLabel")
+timeLabel.Name = "TimeLabel"
+timeLabel.Size = UDim2.new(1, -22, 0, 38)
+timeLabel.Position = UDim2.new(0, 14, 0, 10)
+timeLabel.BackgroundTransparency = 1
+timeLabel.Text = "00:00:00"
+timeLabel.TextColor3 = Color3.fromRGB(0, 255, 200)
+timeLabel.TextSize = 32
+timeLabel.Font = Enum.Font.GothamBold
+timeLabel.TextXAlignment = Enum.TextXAlignment.Left
+timeLabel.TextYAlignment = Enum.TextYAlignment.Center
+timeLabel.Parent = frame
+
+local timeStroke = Instance.new("UIStroke")
+timeStroke.Color = Color3.fromRGB(0, 255, 200)
+timeStroke.Thickness = 1
+timeStroke.Transparency = 0.5
+timeStroke.Parent = timeLabel
+
+-- ============ LABEL THỜI GIAN CHƠI ============
+local playLabel = Instance.new("TextLabel")
+playLabel.Name = "PlayLabel"
+playLabel.Size = UDim2.new(1, -22, 0, 18)
+playLabel.Position = UDim2.new(0, 14, 0, 48)
+playLabel.BackgroundTransparency = 1
+playLabel.Text = "▶ Đã chơi: 00:00:00"
+playLabel.TextColor3 = Color3.fromRGB(170, 180, 200)
+playLabel.TextSize = 14
+playLabel.Font = Enum.Font.Gotham
+playLabel.TextXAlignment = Enum.TextXAlignment.Left
+playLabel.TextYAlignment = Enum.TextYAlignment.Center
+playLabel.Parent = frame
+
+-- ============ LOGIC THỜI GIAN ============
+local startTime = os.clock()
+
+local function formatTime(totalSeconds)
+	totalSeconds = math.floor(totalSeconds)
+	local h = math.floor(totalSeconds / 3600)
+	local m = math.floor((totalSeconds % 3600) / 60)
+	local s = totalSeconds % 60
+	return string.format("%02d:%02d:%02d", h, m, s)
+end
+
+local function getRainbowColor(speed, sat, val)
+	local t = tick() * speed
+	local hue = (t % 6) / 6
+	return Color3.fromHSV(hue, sat or 1, val or 1)
+end
+
+-- ============ VÒNG LẶP CHÍNH ============
+RunService.RenderStepped:Connect(function()
+	local t = os.date("*t")
+	timeLabel.Text = string.format("%02d:%02d:%02d", t.hour, t.min, t.sec)
+
+	local played = os.clock() - startTime
+	playLabel.Text = "▶ Đã chơi: " .. formatTime(played)
+
+	local color = getRainbowColor(0.5, 0.85, 1)
+
+	timeLabel.TextColor3 = color
+	timeStroke.Color = color
+	stroke.Color = color
+	glowStroke.Color = color
+	accentBar.BackgroundColor3 = color
+end)
+  
