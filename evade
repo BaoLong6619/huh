@@ -84,8 +84,9 @@ end)
 
 
 
-
 -- Long Béo GUI
+-- ấn h để đổi số
+-- ấn bất kì thứ j k liên quan đến số thì auto set và ẩn gui
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -113,6 +114,8 @@ local function setupGui(char)
     screenGui.Name = "LongBéo_GUI"
     screenGui.ResetOnSpawn = false
     screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    screenGui.DisplayOrder = 999999
+    screenGui.IgnoreGuiInset = true
     screenGui.Parent = player:WaitForChild("PlayerGui")
 
     local mainFrame = Instance.new("Frame")
@@ -175,6 +178,9 @@ local function setupGui(char)
     local enabled = true
     local waitingForTouch = false
     local waitingThread = nil
+
+    -- 🔥 Trạng thái nhập số mới qua phím H
+    local enteringValue = false
 
     -- 🔥 Hàm xử lý chuột phải qua ContextActionService
     -- Trả về Sink => game KHÔNG nhận input, chỉ script nhận
@@ -242,11 +248,77 @@ local function setupGui(char)
     UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if input.KeyCode == Enum.KeyCode.T then
             mainFrame.Visible = not mainFrame.Visible
+
         elseif input.KeyCode == Enum.KeyCode.Y then
             enabled = not enabled
             statusLabel.Text = enabled and "Trạng thái: Bật [Y]" or "Trạng thái: Tắt [Y]"
             statusLabel.TextColor3 = enabled and Color3.fromRGB(0, 255, 0) or Color3.fromRGB(255, 0, 0)
+
+        elseif input.KeyCode == Enum.KeyCode.H then
+            -- 🔥 Bấm H: hiện GUI + delay 0.11s + focus TextBox + XÓA SẠCH số cũ
+            mainFrame.Visible = true
+            enteringValue = true
+
+            task.delay(0.11, function()
+                if not mainFrame or not mainFrame.Parent then return end
+                -- Focus vào TextBox
+                textBox:CaptureFocus()
+                -- 🔥 XÓA SẠCH số cũ
+                textBox.Text = ""
+                -- Đưa con trỏ về đầu
+                textBox.CursorPosition = 1
+            end)
         end
+    end)
+
+    -- 🔥 Bắt phím khi đang nhập giá trị mới (enteringValue = true)
+    -- Phím số (0-9) => cho phép gõ bình thường vào TextBox
+    -- Phím KHÁC số => SET giá trị + ẨN GUI
+    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if not enteringValue then return end
+
+        -- Chỉ quan tâm phím bàn phím
+        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+        local key = input.KeyCode
+        local keyName = key.Name
+
+        -- Kiểm tra phím số: KeyCode từ Zero (48) đến Nine (57)
+        local isNumberKey = false
+        if key.Value >= Enum.KeyCode.Zero.Value and key.Value <= Enum.KeyCode.Nine.Value then
+            isNumberKey = true
+        end
+
+        -- Nếu là phím số => để game/TextBox xử lý bình thường, không can thiệp
+        if isNumberKey then
+            return
+        end
+
+        -- 🔥 Phím KHÔNG phải số => SET + ẨN
+        -- Chỉ set nếu đã có ít nhất 1 chữ số được nhập
+        local currentText = textBox.Text
+        if currentText ~= "" then
+            local numVal = tonumber(currentText)
+            if numVal then
+                -- SET giá trị (đã nằm trong textBox.Text rồi, chỉ cần giữ lại)
+                textBox.Text = tostring(numVal)
+            else
+                -- Nếu text không phải số hợp lệ, giữ "15" mặc định
+                textBox.Text = "15"
+            end
+        else
+            -- Nếu chưa nhập gì, giữ "15" mặc định
+            textBox.Text = "15"
+        end
+
+        -- Ẩn GUI + thoát trạng thái nhập
+        mainFrame.Visible = false
+        enteringValue = false
+
+        -- Nhả focus TextBox
+        pcall(function()
+            textBox:ReleaseFocus()
+        end)
     end)
 end
 
