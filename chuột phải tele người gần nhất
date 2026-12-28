@@ -1,214 +1,162 @@
--- Script Teleport + Xoay Mặt (Ghim mục tiêu khi giữ chuột phải)
+-- ============================================================
+-- ANTI-BÁM SIÊU MẠNH
 -- Đặt trong StarterCharacterScripts
--- Thêm phím K để BẬT/TẮT chế độ teleport bằng chuột phải
+-- Giữ chuột phải: ghim kẻ bám → teleport sát sau lưng + khóa mặt
+-- K: BẬT/TẮT | L: Đổi chế độ (Sau lưng / Trên đầu / Xoay vòng)
+-- ============================================================
 
 local Players = game:GetService("Players")
-local UserInputService = game:GetService("UserInputService")
+local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
-local character = player.Character or player.CharacterAdded:Wait()
-local rootPart = character:WaitForChild("HumanoidRootPart")
+local char = player.Character or player.CharacterAdded:Wait()
+local root = char:WaitForChild("HumanoidRootPart")
 local camera = workspace.CurrentCamera
 
--- Biến kiểm soát
-local isHoldingRightClick = false
-local teleportConnection = nil
-local cooldownTime = 0.12
-local lastTeleport = 0
+local holding = false
+local conn = nil
+local target = nil
+local enabled = true
+local mode = 1 -- 1=Sau lưng, 2=Trên đầu, 3=Xoay vòng
 
--- === BIẾN MỚI: lưu mục tiêu đang ghim ===
-local lockedTarget = nil
+local BEHIND = 3.5
+local ABOVE = 4
+local ORBIT_R = 5
+local ORBIT_SPD = 8
+local RANGE = 120
+local angle = 0
 
--- === BIẾN MỚI: bật/tắt chế độ teleport bằng phím K ===
-local teleportEnabled = true -- mặc định BẬT (true). Đổi thành false nếu muốn mặc định TẮT
-
--- HÀM: Lấy người chơi gần nhất trong màn hình (dùng khi BẮT ĐẦU ghim)
-local function getNearestPlayerOnScreen()
-    local nearestPlayer = nil
-    local shortestDistance = math.huge
-    local rootPos = rootPart.Position
-
-    local viewportSize = camera.ViewportSize
-    local screenCenter = Vector2.new(viewportSize.X / 2, viewportSize.Y / 2)
-
-    for _, otherPlayer in ipairs(Players:GetPlayers()) do
-        if otherPlayer ~= player then
-            local otherChar = otherPlayer.Character
-            if otherChar and otherChar:FindFirstChild("HumanoidRootPart") then
-                local otherRoot = otherChar.HumanoidRootPart
-                local otherHumanoid = otherChar:FindFirstChild("Humanoid")
-
-                if otherHumanoid and otherHumanoid.Health > 0 then
-                    local screenPoint, onScreen = camera:WorldToScreenPoint(otherRoot.Position)
-
-                    if onScreen then
-                        local distance = (rootPos - otherRoot.Position).Magnitude
-
-                        if distance < 200 then
-                            local distanceFromCenter = (Vector2.new(screenPoint.X, screenPoint.Y) - screenCenter).Magnitude
-
-                            if distanceFromCenter < shortestDistance then
-                                shortestDistance = distanceFromCenter
-                                nearestPlayer = otherPlayer
-                            end
-                        end
+-- Lấy kẻ bám gần nhất
+local function getChaser()
+    local best, bestD = nil, math.huge
+    local myPos = root.Position
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then
+            local c = p.Character
+            if c then
+                local h = c:FindFirstChild("HumanoidRootPart")
+                local hum = c:FindFirstChild("Humanoid")
+                if h and hum and hum.Health > 0 then
+                    local d = (myPos - h.Position).Magnitude
+                    if d < RANGE and d < bestD then
+                        bestD = d
+                        best = p
                     end
                 end
             end
         end
     end
-
-    return nearestPlayer
+    return best
 end
 
--- HÀM: Kiểm tra target còn hợp lệ không
-local function isTargetValid(target)
-    if not target then return false end
-    local char = target.Character
-    if not char then return false end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    local hum = char:FindFirstChild("Humanoid")
-    if not hrp or not hum then return false end
-    if hum.Health <= 0 then return false end
-    return true
+-- Target còn sống?
+local function valid(t)
+    if not t then return false end
+    local c = t.Character
+    if not c then return false end
+    local h = c:FindFirstChild("HumanoidRootPart")
+    local hum = c:FindFirstChild("Humanoid")
+    return h and hum and hum.Health > 0
 end
 
--- HÀM: Teleport + Xoay mặt tới 1 target CỤ THỂ
-local function teleportToTarget(targetPlayer)
-    if not targetPlayer then return end
+-- Tính vị trí teleport
+local function getPos(thrp)
+    local tp = thrp.Position
+    local tl = thrp.CFrame.LookVector
+    if mode == 1 then
+        local b = tp - tl * BEHIND
+        return Vector3.new(b.X, tp.Y, b.Z)
+    elseif mode == 2 then
+        return tp + Vector3.new(0, ABOVE, 0)
+    else
+        angle = angle + ORBIT_SPD / 60
+        return tp + Vector3.new(math.cos(angle) * ORBIT_R, 0, math.sin(angle) * ORBIT_R)
+    end
+end
 
-    character = player.Character
-    if not character then return end
+-- Teleport + khóa mặt
+local function lock(t)
+    if not t then return end
+    char = player.Character
+    if not char then return end
+    root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return end
+    local tc = t.Character
+    if not tc then return end
+    local thrp = tc:FindFirstChild("HumanoidRootPart")
+    if not thrp then return end
 
-    rootPart = character:FindFirstChild("HumanoidRootPart")
-    if not rootPart then return end
+    local tpos = thrp.Position
+    local newPos = getPos(thrp)
 
-    camera = workspace.CurrentCamera
-    if not camera then return end
+    root.CanCollide = false
+    root.CFrame = CFrame.new(newPos)
 
-    local targetChar = targetPlayer.Character
-    if not targetChar then return end
-
-    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
-    if not targetRoot then return end
-
-    local targetPosition = targetRoot.Position
-    local targetLookVector = targetRoot.CFrame.LookVector
-
-    -- Tính vị trí sau lưng
-    local behindPosition = targetPosition - (targetLookVector * 3.9)
-    behindPosition = Vector3.new(behindPosition.X, targetPosition.Y, behindPosition.Z)
-
-    -- === TELEPORT ===
-    rootPart.CanCollide = false
-    rootPart.CFrame = CFrame.new(behindPosition)
-
-    -- === XOAY MẶT ===
-    local directionToTarget = (targetPosition - behindPosition).Unit
-    local lookDirection = Vector3.new(directionToTarget.X, 0, directionToTarget.Z).Unit
-
-    if lookDirection.Magnitude > 0.001 then
-        rootPart.CFrame = CFrame.lookAlong(rootPart.Position, lookDirection, Vector3.new(0, 1, 0))
-
+    local dir = tpos - newPos
+    dir = Vector3.new(dir.X, 0, dir.Z)
+    if dir.Magnitude > 0.001 then
+        root.CFrame = CFrame.lookAlong(root.Position, dir.Unit, Vector3.new(0, 1, 0))
         if camera then
-            local newCameraPos = rootPart.Position - (lookDirection * 5) + Vector3.new(0, 2, 0)
-            camera.CFrame = CFrame.lookAt(newCameraPos, rootPart.Position, Vector3.new(0, 1, 0))
+            local cp = root.Position - dir.Unit * 5 + Vector3.new(0, 2, 0)
+            camera.CFrame = CFrame.lookAt(cp, root.Position, Vector3.new(0, 1, 0))
         end
     end
-
-    -- Không dùng task.wait ở đây để bám chặt mỗi frame
-    rootPart.CanCollide = true
+    root.CanCollide = true
 end
 
--- === XỬ LÝ KHI NHẤN CHUỘT PHẢI ===
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    -- === MỚI: Phím K để bật/tắt chế độ teleport ===
-    if input.KeyCode == Enum.KeyCode.K and not gameProcessed then
-        teleportEnabled = not teleportEnabled -- đảo trạng thái BẬT/TẮT
-
-        -- Nếu đang TẮT mà chuột phải đang giữ → dừng ngay lập tức
-        if not teleportEnabled then
-            isHoldingRightClick = false
-            if teleportConnection then
-                teleportConnection:Disconnect()
-                teleportConnection = nil
-            end
-            lockedTarget = nil
+UIS.InputBegan:Connect(function(input, gp)
+    if input.KeyCode == Enum.KeyCode.K and not gp then
+        enabled = not enabled
+        if not enabled then
+            holding = false
+            if conn then conn:Disconnect(); conn = nil end
+            target = nil
         end
-
-        print("Teleport chuột phải: " .. (teleportEnabled and "BẬT" or "TẮT"))
+        print("Anti Bám: " .. (enabled and "BẬT" or "TẮT"))
         return
     end
+    if input.KeyCode == Enum.KeyCode.L and not gp then
+        mode = mode % 3 + 1
+        print("Chế độ: " .. ({"Sau lưng", "Trên đầu", "Xoay vòng"})[mode])
+        return
+    end
+    if input.UserInputType == Enum.UserInputType.MouseButton2 and not gp and enabled then
+        if holding then return end
+        holding = true
+        target = getChaser()
+        if not target then holding = false; return end
 
-    -- === CHỈ teleport khi chế độ đang BẬT ===
-    if input.UserInputType == Enum.UserInputType.MouseButton2 and not gameProcessed and teleportEnabled then
-        if isHoldingRightClick then return end -- tránh kích hoạt lặp
-        isHoldingRightClick = true
-        lastTeleport = 0
+        lock(target)
 
-        -- === CHỌN MỤC TIÊU 1 LẦN DUY NHẤT KHI BẮT ĐẦU GIỮ ===
-        lockedTarget = getNearestPlayerOnScreen()
-
-        if not lockedTarget then
-            -- Không có ai trong màn hình → không ghim gì
-            isHoldingRightClick = false
-            return
-        end
-
-        -- Teleport ngay lần đầu
-        teleportToTarget(lockedTarget)
-
-        -- === GIỮ CHUỘT: teleport liên tục tới ĐÚNG target đã ghim ===
-        if teleportConnection then
-            teleportConnection:Disconnect()
-            teleportConnection = nil
-        end
-
-        teleportConnection = RunService.Stepped:Connect(function()
-            if not isHoldingRightClick or not teleportEnabled then return end
-
-            -- Nếu target chết / biến mất → giải phóng ghim
-            if not isTargetValid(lockedTarget) then
-                lockedTarget = nil
-                isHoldingRightClick = false
-                if teleportConnection then
-                    teleportConnection:Disconnect()
-                    teleportConnection = nil
-                end
+        if conn then conn:Disconnect() end
+        conn = RunService.Stepped:Connect(function()
+            if not holding or not enabled then return end
+            if not valid(target) then
+                target = nil; holding = false
+                if conn then conn:Disconnect(); conn = nil end
                 return
             end
-
-            -- Bám chặt mỗi frame, không task.wait
-            teleportToTarget(lockedTarget)
+            lock(target)
         end)
     end
 end)
 
--- === XỬ LÝ KHI THẢ CHUỘT PHẢI ===
-UserInputService.InputEnded:Connect(function(input, gameProcessed)
+UIS.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
-        isHoldingRightClick = false
-
-        -- Ngắt vòng lặp và GIẢI PHÓNG GHIM
-        if teleportConnection then
-            teleportConnection:Disconnect()
-            teleportConnection = nil
-        end
-
-        lockedTarget = nil
+        holding = false
+        if conn then conn:Disconnect(); conn = nil end
+        target = nil
     end
 end)
 
--- CẬP NHẬT KHI RESPAWN
-player.CharacterAdded:Connect(function(newChar)
-    character = newChar
-    rootPart = character:WaitForChild("HumanoidRootPart")
+player.CharacterAdded:Connect(function(c)
+    char = c
+    root = c:WaitForChild("HumanoidRootPart")
     camera = workspace.CurrentCamera
-    lockedTarget = nil
+    target = nil
 end)
 
--- CẬP NHẬT CAMERA
 RunService.RenderStepped:Connect(function()
     camera = workspace.CurrentCamera
 end)
