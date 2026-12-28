@@ -1,5 +1,6 @@
 -- Script Teleport + Xoay Mặt (Ghim mục tiêu khi giữ chuột phải)
 -- Đặt trong StarterCharacterScripts
+-- Thêm phím K để BẬT/TẮT chế độ teleport bằng chuột phải
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -18,6 +19,9 @@ local lastTeleport = 0
 
 -- === BIẾN MỚI: lưu mục tiêu đang ghim ===
 local lockedTarget = nil
+
+-- === BIẾN MỚI: bật/tắt chế độ teleport bằng phím K ===
+local teleportEnabled = true -- mặc định BẬT (true). Đổi thành false nếu muốn mặc định TẮT
 
 -- HÀM: Lấy người chơi gần nhất trong màn hình (dùng khi BẮT ĐẦU ghim)
 local function getNearestPlayerOnScreen()
@@ -119,7 +123,26 @@ end
 
 -- === XỬ LÝ KHI NHẤN CHUỘT PHẢI ===
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if input.UserInputType == Enum.UserInputType.MouseButton2 and not gameProcessed then
+    -- === MỚI: Phím K để bật/tắt chế độ teleport ===
+    if input.KeyCode == Enum.KeyCode.K and not gameProcessed then
+        teleportEnabled = not teleportEnabled -- đảo trạng thái BẬT/TẮT
+
+        -- Nếu đang TẮT mà chuột phải đang giữ → dừng ngay lập tức
+        if not teleportEnabled then
+            isHoldingRightClick = false
+            if teleportConnection then
+                teleportConnection:Disconnect()
+                teleportConnection = nil
+            end
+            lockedTarget = nil
+        end
+
+        print("Teleport chuột phải: " .. (teleportEnabled and "BẬT" or "TẮT"))
+        return
+    end
+
+    -- === CHỈ teleport khi chế độ đang BẬT ===
+    if input.UserInputType == Enum.UserInputType.MouseButton2 and not gameProcessed and teleportEnabled then
         if isHoldingRightClick then return end -- tránh kích hoạt lặp
         isHoldingRightClick = true
         lastTeleport = 0
@@ -143,7 +166,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
         end
 
         teleportConnection = RunService.Stepped:Connect(function()
-            if not isHoldingRightClick then return end
+            if not isHoldingRightClick or not teleportEnabled then return end
 
             -- Nếu target chết / biến mất → giải phóng ghim
             if not isTargetValid(lockedTarget) then
