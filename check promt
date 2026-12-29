@@ -1,0 +1,424 @@
+--// LONG BÉO - PROMPT CHECK MENU + COPY //--
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+
+local player = Players.LocalPlayer
+local char = player.Character or player.CharacterAdded:Wait()
+local hrp = char:WaitForChild("HumanoidRootPart")
+
+player.CharacterAdded:Connect(function(c)
+    char = c
+    hrp = c:WaitForChild("HumanoidRootPart")
+end)
+
+-- ========== STATE ==========
+local records = {}          -- { prompt = p, name = ..., path = ..., time = ..., count = n }
+local promptMap = {}        -- prompt -> record (tránh trùng)
+local autoRecord = true     -- tự động ghi khi player tương tác prompt
+local isPlaying = false
+
+-- ========== GUI ==========
+if player.PlayerGui:FindFirstChild("LongBeo_PromptCheckMenu") then
+    player.PlayerGui.LongBeo_PromptCheckMenu:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "LongBeo_PromptCheckMenu"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 2147483647
+gui.Parent = player:WaitForChild("PlayerGui")
+
+-- Nút lẻ mở menu
+local toggleBtn = Instance.new("TextButton", gui)
+toggleBtn.Size = UDim2.new(0, 110, 0, 36)
+toggleBtn.Position = UDim2.new(0, 20, 0, 120)
+toggleBtn.Text = "PROMPT MENU"
+toggleBtn.Font = Enum.Font.SourceSansBold
+toggleBtn.TextSize = 13
+toggleBtn.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 60, 60)
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Active = true
+Instance.new("UIStroke", toggleBtn).Color = Color3.fromRGB(255, 40, 40)
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+-- Kéo thả cho nút lẻ
+local function makeDraggable(obj)
+    local dragging, dragStart, startPos
+    obj.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = obj.Position
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            obj.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    obj.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+makeDraggable(toggleBtn)
+
+-- ========== MAIN MENU ==========
+local menu = Instance.new("Frame", gui)
+menu.Size = UDim2.new(0, 420, 0, 480)
+menu.Position = UDim2.new(0.5, -210, 0.5, -240)
+menu.BackgroundColor3 = Color3.fromRGB(22, 22, 22)
+menu.BackgroundTransparency = 0.05
+menu.Visible = false
+menu.Active = true
+Instance.new("UICorner", menu).CornerRadius = UDim.new(0, 14)
+Instance.new("UIStroke", menu).Color = Color3.fromRGB(255, 40, 40)
+makeDraggable(menu)
+
+local header = Instance.new("TextLabel", menu)
+header.Size = UDim2.new(1, 0, 0, 44)
+header.Text = "PROMPT CHECK MENU - LONG BÉO"
+header.Font = Enum.Font.SourceSansBold
+header.TextSize = 16
+header.TextColor3 = Color3.fromRGB(255, 255, 255)
+header.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+header.BorderSizePixel = 0
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 14)
+
+-- Toolbar
+local toolbar = Instance.new("Frame", menu)
+toolbar.Size = UDim2.new(1, -20, 0, 34)
+toolbar.Position = UDim2.new(0, 10, 0, 50)
+toolbar.BackgroundTransparency = 1
+
+local function smallBtn(parent, txt, x, w, color)
+    local b = Instance.new("TextButton", parent)
+    b.Size = UDim2.new(0, w, 0, 30)
+    b.Position = UDim2.new(0, x, 0, 0)
+    b.Text = txt
+    b.Font = Enum.Font.SourceSansBold
+    b.TextSize = 12
+    b.BackgroundColor3 = color or Color3.fromRGB(45, 45, 45)
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.BorderSizePixel = 0
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+    Instance.new("UIStroke", b).Color = Color3.fromRGB(255, 40, 40)
+    return b
+end
+
+local btnCopy    = smallBtn(toolbar, "COPY",      0,   70, Color3.fromRGB(40, 120, 60))
+local btnClear   = smallBtn(toolbar, "CLEAR",     78,  70, Color3.fromRGB(120, 40, 40))
+local btnPlayAll = smallBtn(toolbar, "PLAY ALL",  156, 80, Color3.fromRGB(45, 45, 45))
+local btnPlayOne = smallBtn(toolbar, "PLAY 1",    244, 70, Color3.fromRGB(45, 45, 45))
+local btnToggleRec = smallBtn(toolbar, "REC:ON",  322, 80, Color3.fromRGB(40, 120, 60))
+
+-- Danh sách
+local scroll = Instance.new("ScrollingFrame", menu)
+scroll.Size = UDim2.new(1, -20, 1, -100)
+scroll.Position = UDim2.new(0, 10, 0, 90)
+scroll.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 4
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+Instance.new("UICorner", scroll).CornerRadius = UDim.new(0, 10)
+
+local listLayout = Instance.new("UIListLayout", scroll)
+listLayout.Padding = UDim.new(0, 5)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+-- ========== HÀM GHI PROMPT ==========
+
+-- Lấy đường dẫn đầy đủ của instance
+local function getPath(inst)
+    local parts = {}
+    local cur = inst
+    while cur and cur ~= game do
+        table.insert(parts, 1, cur.Name)
+        cur = cur.Parent
+    end
+    return table.concat(parts, "/")
+end
+
+-- Lấy vị trí prompt
+local function getPromptCFrame(p)
+    local parent = p.Parent
+    if not parent then return nil end
+    if parent:IsA("BasePart") then
+        return parent.CFrame
+    elseif parent:IsA("Model") then
+        return parent:GetPivot()
+    elseif parent:IsA("Attachment") then
+        return parent.WorldCFrame
+    end
+    return nil
+end
+
+-- FIX: forward declare createRow & refreshRow để addRecord gọi được
+local createRow
+local refreshRow
+
+-- Thêm record mới
+local function addRecord(p)
+    if promptMap[p] then
+        -- Đã có -> tăng count
+        local rec = promptMap[p]
+        rec.count = rec.count + 1
+        rec.lastTime = os.time()
+        refreshRow(rec)
+        return rec
+    end
+    local cf = getPromptCFrame(p)
+    local rec = {
+        prompt = p,
+        name = p.Name,
+        objectName = p.ObjectText ~= "" and p.ObjectText or (p.Parent and p.Parent.Name or "?"),
+        actionText = p.ActionText ~= "" and p.ActionText or "?",
+        path = getPath(p),
+        position = cf and cf.Position or Vector3.zero,
+        cframe = cf,
+        time = os.time(),
+        lastTime = os.time(),
+        count = 1,
+    }
+    table.insert(records, rec)
+    promptMap[p] = rec
+    createRow(rec)
+    updateCanvas()
+    return rec
+end
+
+-- ========== HIỂN THỊ ROW ==========
+
+createRow = function(rec)
+    local row = Instance.new("Frame", scroll)
+    row.Name = "Row_" .. tostring(#records)
+    row.Size = UDim2.new(1, -10, 0, 44)
+    row.BackgroundColor3 = Color3.fromRGB(42, 42, 42)
+    row.BorderSizePixel = 0
+    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+
+    -- Checkbox
+    local check = Instance.new("TextButton", row)
+    check.Size = UDim2.new(0, 26, 0, 26)
+    check.Position = UDim2.new(0, 8, 0.5, -13)
+    check.Text = "✓"
+    check.Font = Enum.Font.SourceSansBold
+    check.TextSize = 16
+    check.BackgroundColor3 = Color3.fromRGB(40, 120, 60)
+    check.TextColor3 = Color3.new(1, 1, 1)
+    check.BorderSizePixel = 0
+    Instance.new("UICorner", check).CornerRadius = UDim.new(0, 6)
+    Instance.new("UIStroke", check).Color = Color3.fromRGB(255, 40, 40)
+
+    local selected = true
+    check.MouseButton1Click:Connect(function()
+        selected = not selected
+        check.Text = selected and "✓" or ""
+        check.BackgroundColor3 = selected and Color3.fromRGB(40, 120, 60) or Color3.fromRGB(60, 60, 60)
+        rec.selected = selected
+    end)
+    rec.selected = true
+    rec.checkBtn = check
+
+    -- Tên + count
+    local title = Instance.new("TextLabel", row)
+    title.Size = UDim2.new(1, -120, 0, 18)
+    title.Position = UDim2.new(0, 42, 0, 4)
+    title.BackgroundTransparency = 1
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Font = Enum.Font.SourceSansBold
+    title.TextSize = 13
+    title.TextColor3 = Color3.new(1, 1, 1)
+    title.Text = rec.name .. "  [" .. rec.count .. "x]"
+    rec.titleLabel = title
+
+    -- Action text + object
+    local sub = Instance.new("TextLabel", row)
+    sub.Size = UDim2.new(1, -120, 0, 16)
+    sub.Position = UDim2.new(0, 42, 0, 23)
+    sub.BackgroundTransparency = 1
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.Font = Enum.Font.SourceSans
+    sub.TextSize = 11
+    sub.TextColor3 = Color3.fromRGB(180, 180, 180)
+    sub.Text = rec.actionText .. " | " .. rec.objectName
+    sub.TextTruncate = Enum.TextTruncate.AtEnd
+
+    -- Nút xóa row
+    local del = Instance.new("TextButton", row)
+    del.Size = UDim2.new(0, 28, 0, 28)
+    del.Position = UDim2.new(1, -36, 0.5, -14)
+    del.Text = "✕"
+    del.Font = Enum.Font.SourceSansBold
+    del.TextSize = 14
+    del.BackgroundColor3 = Color3.fromRGB(120, 40, 40)
+    del.TextColor3 = Color3.new(1, 1, 1)
+    del.BorderSizePixel = 0
+    Instance.new("UICorner", del).CornerRadius = UDim.new(0, 6)
+    del.MouseButton1Click:Connect(function()
+        row:Destroy()
+        promptMap[rec.prompt] = nil
+        for i, r in ipairs(records) do
+            if r == rec then table.remove(records, i) break end
+        end
+        updateCanvas()
+    end)
+end
+
+refreshRow = function(rec)
+    if rec.titleLabel then
+        rec.titleLabel.Text = rec.name .. "  [" .. rec.count .. "x]"
+    end
+end
+
+local function updateCanvas()
+    scroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 10)
+end
+
+-- ========== HOOK PROMPT ==========
+
+local function hookPrompt(p)
+    if not p:IsA("ProximityPrompt") then return end
+    p.Triggered:Connect(function(plr)
+        if plr == player and autoRecord then
+            addRecord(p)
+        end
+    end)
+end
+
+for _, v in ipairs(workspace:GetDescendants()) do hookPrompt(v) end
+workspace.DescendantAdded:Connect(hookPrompt)
+
+-- ========== NÚT CHỨC NĂNG ==========
+
+-- Bật/tắt ghi
+btnToggleRec.MouseButton1Click:Connect(function()
+    autoRecord = not autoRecord
+    btnToggleRec.Text = autoRecord and "REC:ON" or "REC:OFF"
+    btnToggleRec.BackgroundColor3 = autoRecord and Color3.fromRGB(40, 120, 60) or Color3.fromRGB(80, 80, 80)
+end)
+
+-- COPY: xuất danh sách ra clipboard (text format dễ đọc)
+btnCopy.MouseButton1Click:Connect(function()
+    if #records == 0 then
+        btnCopy.Text = "EMPTY"
+        task.wait(0.8)
+        btnCopy.Text = "COPY"
+        return
+    end
+
+    local lines = {}
+    table.insert(lines, "=== LONG BEO PROMPT LIST ===")
+    table.insert(lines, "Total: " .. #records)
+    table.insert(lines, "")
+    for i, rec in ipairs(records) do
+        local pos = rec.position
+        table.insert(lines, string.format(
+            "[%d] %s | action=%s | object=%s | count=%d | pos=(%.1f, %.1f, %.1f)",
+            i, rec.name, rec.actionText, rec.objectName, rec.count,
+            pos.X, pos.Y, pos.Z
+        ))
+        table.insert(lines, "    path: " .. rec.path)
+    end
+    table.insert(lines, "")
+    table.insert(lines, "=== END ===")
+
+    local text = table.concat(lines, "\n")
+
+    -- Copy vào clipboard
+    local ok = pcall(function()
+        if setclipboard then
+            setclipboard(text)
+        elseif toclipboard then
+            toclipboard(text)
+        else
+            -- fallback: dùng TextBox ẩn
+            local tb = Instance.new("TextBox")
+            tb.Text = text
+            tb.Parent = gui
+            tb:CaptureFocus()
+            tb:ReleaseFocus()
+            tb:Destroy()
+        end
+    end)
+
+    if ok then
+        btnCopy.Text = "COPIED!"
+        btnCopy.BackgroundColor3 = Color3.fromRGB(40, 160, 80)
+        task.wait(1)
+        btnCopy.Text = "COPY"
+        btnCopy.BackgroundColor3 = Color3.fromRGB(40, 120, 60)
+    else
+        btnCopy.Text = "FAIL"
+        task.wait(1)
+        btnCopy.Text = "COPY"
+    end
+end)
+
+-- CLEAR
+btnClear.MouseButton1Click:Connect(function()
+    for _, child in ipairs(scroll:GetChildren()) do
+        if child:IsA("Frame") then child:Destroy() end
+    end
+    table.clear(records)
+    table.clear(promptMap)
+    updateCanvas()
+end)
+
+-- PLAY ALL: tương tác tất cả prompt đã chọn
+btnPlayAll.MouseButton1Click:Connect(function()
+    if isPlaying then return end
+    isPlaying = true
+    task.spawn(function()
+        for _, rec in ipairs(records) do
+            if rec.selected and rec.prompt and rec.prompt.Parent then
+                local cf = rec.cframe or getPromptCFrame(rec.prompt)
+                if cf then
+                    local back = hrp.CFrame
+                    hrp.CFrame = cf * CFrame.new(0, 0, -3)
+                    task.wait(0.2)
+                    pcall(function() fireproximityprompt(rec.prompt) end)
+                    task.wait(0.15)
+                    hrp.CFrame = back
+                end
+            end
+        end
+        isPlaying = false
+    end)
+end)
+
+-- PLAY 1: chỉ tương tác prompt đầu tiên đang chọn
+btnPlayOne.MouseButton1Click:Connect(function()
+    if isPlaying then return end
+    for _, rec in ipairs(records) do
+        if rec.selected and rec.prompt and rec.prompt.Parent then
+            local cf = rec.cframe or getPromptCFrame(rec.prompt)
+            if cf then
+                isPlaying = true
+                task.spawn(function()
+                    local back = hrp.CFrame
+                    hrp.CFrame = cf * CFrame.new(0, 0, -3)
+                    task.wait(0.2)
+                    pcall(function() fireproximityprompt(rec.prompt) end)
+                    task.wait(0.15)
+                    hrp.CFrame = back
+                    isPlaying = false
+                end)
+                break
+            end
+        end
+    end
+end)
+
+-- Mở/đóng menu
+toggleBtn.MouseButton1Click:Connect(function()
+    menu.Visible = not menu.Visible
+end)
+
+print("✅ Long Béo - Prompt Check Menu Loaded!")
+print("📌 Bấm 'PROMPT MENU' để mở danh sách")
+print("📌 COPY để xuất toàn bộ ra clipboard")
