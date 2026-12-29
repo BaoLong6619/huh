@@ -1,7 +1,7 @@
---// HITBOX GUI V2 (RESTORE ORIGINAL SIZE) //--
---// By chị 😏
+--// HITBOX GUI V3 (INVISIBLE HITBOX + CHỈNH NHANH BẰNG H) //--
+--// By chị 😏 (edit: gốc 7 + nhập nhanh bằng H + GUI ẩn mặc định) //--
 
-_G.HeadSize = 50
+_G.HeadSize = 7
 _G.Disabled = false
 
 local Players = game:GetService("Players")
@@ -15,7 +15,7 @@ local LP = Players.LocalPlayer
 local OriginalSize = {}
 
 --------------------------------------------------
--- HITBOX LOOP (NO LIMIT)
+-- HITBOX LOOP (NO LIMIT - INVISIBLE)
 --------------------------------------------------
 RunService.RenderStepped:Connect(function()
 	if _G.Disabled then return end
@@ -25,16 +25,13 @@ RunService.RenderStepped:Connect(function()
 			pcall(function()
 				local hrp = v.Character.HumanoidRootPart
 
-				-- lưu size gốc 1 lần
 				if not OriginalSize[v] then
 					OriginalSize[v] = hrp.Size
 				end
 
 				local s = _G.HeadSize
 				hrp.Size = Vector3.new(s, s, s)
-				hrp.Transparency = 0.7
-				hrp.BrickColor = BrickColor.new("Really blue")
-				hrp.Material = Enum.Material.Neon
+				hrp.Transparency = 1
 				hrp.CanCollide = false
 			end)
 		end
@@ -45,9 +42,9 @@ end)
 -- GUI
 --------------------------------------------------
 local gui = Instance.new("ScreenGui")
-gui.Name = "--hitbox gui v2"
+gui.Name = "long béo"
 gui.ResetOnSpawn = false
-gui.Parent = LP:WaitForChild("PlayerGui")
+gui.Parent = (gethui and gethui()) or LP:WaitForChild("PlayerGui")
 
 --------------------------------------------------
 -- DRAG FUNCTION
@@ -92,7 +89,7 @@ local function makeDraggable(frame)
 end
 
 --------------------------------------------------
--- MAIN GUI
+-- MAIN GUI (ẨN MẶC ĐỊNH)
 --------------------------------------------------
 local main = Instance.new("Frame", gui)
 main.Size = UDim2.new(0, 200, 0, 120)
@@ -100,12 +97,13 @@ main.Position = UDim2.new(0.4, 0, 0.3, 0)
 main.BackgroundColor3 = Color3.fromRGB(30,30,30)
 main.BorderSizePixel = 2
 main.BorderColor3 = Color3.fromRGB(0,170,255)
+main.Visible = false   -- 🔥 ẨN MẶC ĐỊNH
 makeDraggable(main)
 
 local title = Instance.new("TextLabel", main)
 title.Size = UDim2.new(1,0,0,25)
 title.BackgroundTransparency = 1
-title.Text = "HITBOX GUI V2"
+title.Text = "long béo"
 title.TextColor3 = Color3.fromRGB(0,170,255)
 title.TextScaled = true
 
@@ -150,13 +148,12 @@ toggle.MouseButton1Click:Connect(function()
 		and Color3.fromRGB(170,50,50)
 		or Color3.fromRGB(0,170,255)
 
-	-- trả về size gốc
 	if _G.Disabled then
 		for v, size in pairs(OriginalSize) do
 			if v.Character and v.Character:FindFirstChild("HumanoidRootPart") then
 				local hrp = v.Character.HumanoidRootPart
 				hrp.Size = size
-				hrp.Transparency = 0
+				hrp.Transparency = 1
 				hrp.Material = Enum.Material.Plastic
 				hrp.BrickColor = BrickColor.new("Medium stone grey")
 				hrp.CanCollide = true
@@ -166,17 +163,61 @@ toggle.MouseButton1Click:Connect(function()
 end)
 
 --------------------------------------------------
--- MINI GUI
+-- 🔥 CHỈNH NHANH BẰNG PHÍM H (GIỐNG SCRIPT VECTOR)
 --------------------------------------------------
-local mini = Instance.new("TextButton", gui)
-mini.Size = UDim2.new(0, 60, 0, 25)
-mini.Position = UDim2.new(0.1, 0, 0.3, 0)
-mini.Text = "GUI"
-mini.TextScaled = true
-mini.BackgroundColor3 = Color3.fromRGB(0,170,255)
-mini.TextColor3 = Color3.new(1,1,1)
-makeDraggable(mini)
+local enteringValue = false
 
-mini.MouseButton1Click:Connect(function()
-	main.Visible = not main.Visible
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+
+	if input.KeyCode == Enum.KeyCode.T then
+		main.Visible = not main.Visible
+
+	elseif input.KeyCode == Enum.KeyCode.H then
+		main.Visible = true
+		enteringValue = true
+
+		task.delay(0.11, function()
+			if not main or not main.Parent then return end
+			box:CaptureFocus()
+			box.Text = ""
+			box.CursorPosition = 1
+		end)
+	end
+end)
+
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if not enteringValue then return end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+	local key = input.KeyCode
+
+	local isNumberKey = false
+	if key.Value >= Enum.KeyCode.Zero.Value and key.Value <= Enum.KeyCode.Nine.Value then
+		isNumberKey = true
+	end
+
+	if isNumberKey then
+		return
+	end
+
+	local currentText = box.Text
+	if currentText ~= "" then
+		local numVal = tonumber(currentText)
+		if numVal then
+			_G.HeadSize = numVal
+			box.Text = tostring(numVal)
+		else
+			box.Text = tostring(_G.HeadSize)
+		end
+	else
+		box.Text = tostring(_G.HeadSize)
+	end
+
+	main.Visible = false
+	enteringValue = false
+
+	pcall(function()
+		box:ReleaseFocus()
+	end)
 end)
