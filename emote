@@ -1,8 +1,49 @@
---[[ 
-    Source script taken from: https://github.com/Roblox/creator-docs/blob/main/content/en-us/characters/emotes.md
+-- ============================================
+-- CHECK R15 - ĐẶT Ở ĐẦU SCRIPT
+-- ============================================
+local _R15_OK = false
+do
+    local Players = game:GetService("Players")
+    local StarterPlayer = game:GetService("StarterPlayer")
 
-    scriptblox: https://scriptblox.com/script/Universal-Script-7yd7-I-Emote-Script-48024
-]]
+    -- Cách 1: StarterCharacter có parts R15
+    local sc = StarterPlayer:FindFirstChild("StarterCharacter")
+    if sc and (sc:FindFirstChild("UpperTorso")
+        or sc:FindFirstChild("LowerTorso")
+        or sc:FindFirstChild("LeftUpperArm")
+        or sc:FindFirstChild("RightUpperLeg")) then
+        _R15_OK = true
+    end
+
+    -- Cách 2: RigType của player hiện tại
+    if not _R15_OK then
+        for _, p in ipairs(Players:GetPlayers()) do
+            local h = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+            if h and h.RigType == Enum.HumanoidRigType.R15 then
+                _R15_OK = true
+                break
+            end
+        end
+    end
+
+    -- Cách 3: HumanoidDefaultRigType
+    if not _R15_OK then
+        local ok, rig = pcall(function()
+            return StarterPlayer.HumanoidDefaultRigType
+        end)
+        if ok and rig == Enum.HumanoidRigType.R15 then
+            _R15_OK = true
+        end
+    end
+end
+
+if not _R15_OK then
+    warn("❌ Game KHÔNG hỗ trợ R15 - Dừng script")
+    return
+end
+
+print("✅ Game hỗ trợ R15 - Chạy script chính")
+
 
 
 if _G.EmotesGUIRunning then
