@@ -26,7 +26,7 @@ local FILL_TRANSPARENCY = 0.5
 local OUTLINE_TRANSPARENCY = 0
 
 local Config = {
-    AimSpeed        = 0.13,
+    AimSpeed        = 0.13, -- 0.7 k lộ
     RetargetTime    = 0.15,
     FOV             = 500,
     ESPRange        = 500,
@@ -34,7 +34,7 @@ local Config = {
     ESPUpdateRate   = 0.35,
     BotScanRate     = 1.5,
     J_Radius        = 300,
-    HeadOffsetY     = 0.6,
+    HeadOffsetY     = 0.6, --càng cao càng lố
 }
 
 local currentAimKey = Enum.UserInputType.MouseButton2
