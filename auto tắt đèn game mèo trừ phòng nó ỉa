@@ -1,0 +1,373 @@
+--// LONG BÉO - PROMPT AUTO PLAYER (FIX LAUNDRY PROMPT) //--
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CAS = game:GetService("ContextActionService")
+
+local player = Players.LocalPlayer
+
+-- ========== CLEANUP CŨ ==========
+local oldGui = player:WaitForChild("PlayerGui"):FindFirstChild("LongBeo_PromptPlayer")
+if oldGui then oldGui:Destroy() end
+if _G.__LongBeo_PromptCleanup then
+    pcall(_G.__LongBeo_PromptCleanup)
+    _G.__LongBeo_PromptCleanup = nil
+end
+
+-- ========== CHARACTER ==========
+local char = player.Character or player.CharacterAdded:Wait()
+local hrp = char:WaitForChild("HumanoidRootPart")
+
+local charConn = player.CharacterAdded:Connect(function(c)
+    char = c
+    hrp = c:WaitForChild("HumanoidRootPart")
+end)
+
+-- ========== CONFIG ==========
+local CONFIG = {
+    TP_DISTANCE      = 3,
+    WAIT_PROMPT_LOAD = 0.35,
+    WAIT_PROMPT_MAX  = 1.5,
+    DELAY_AFTER_FIRE = 0.12,
+    DELAY_BETWEEN    = 0.08,
+    ANTI_NAM_TIME    = 1.5,
+}
+
+-- ========== PROMPT LIST ==========
+local PROMPT_LIST = {
+    { name = "Bathroom",   path = "Workspace/House/Important/RoomLighting/Switches/BathroomSwitch/Faceplate/Interaction/LightSwitchPrompt",   pos = Vector3.new(6.3, 4.3, -19.2) },
+    { name = "Bedroom",    path = "Workspace/House/Important/RoomLighting/Switches/BedroomSwitch/Faceplate/Interaction/LightSwitchPrompt",     pos = Vector3.new(-6.1, 5.2, -6.9) },
+    { name = "BedroomHall",path = "Workspace/House/Important/RoomLighting/Switches/BedroomHallSwitch/Faceplate/Interaction/LightSwitchPrompt", pos = Vector3.new(-4.9, 5.2, -20.0) },
+    { name = "Kitchen",    path = "Workspace/House/Important/RoomLighting/Switches/KitchenSwitch/Faceplate/Interaction/LightSwitchPrompt",     pos = Vector3.new(6.1, 5.2, 4.8) },
+    { name = "Laundry",    path = "Workspace/House/Important/RoomLighting/Switches/LaundrySwitch/Faceplate/Interaction/LightSwitchPrompt",     pos = Vector3.new(30.1, 5.2, -5.6) },
+    { name = "LivingRoom", path = "Workspace/House/Important/RoomLighting/Switches/LivingRoomSwitch/Faceplate/Interaction/LightSwitchPrompt",  pos = Vector3.new(-6.1, 5.2, 4.8) },
+}
+
+-- ========== STATE ==========
+local isRunning = false
+local antiNamActive = false
+local antiNamConns = {}
+local conns = {}
+
+local function log(msg)
+    print("[LB] " .. tostring(msg))
+end
+
+-- ========== FIND BY PATH ==========
+local function findByPath(path)
+    local cur = game
+    for part in string.gmatch(path, "[^/]+") do
+        if part == "Workspace" then
+            cur = workspace
+        else
+            cur = cur:FindFirstChild(part)
+            if not cur then return nil end
+        end
+    end
+    return cur
+end
+
+-- ========== DEBUG: TÌM PROMPT THEO OBJECT TEXT ==========
+-- Dùng khi path sai — tìm prompt theo ObjectText "Laundry lights"
+local function findPromptByObjectText(text)
+    local found = {}
+    for _, v in ipairs(workspace:GetDescendants()) do
+        if v:IsA("ProximityPrompt") then
+            if v.ObjectText:lower():find(text:lower(), 1, true) then
+                table.insert(found, v)
+            end
+        end
+    end
+    return found
+end
+
+-- ========== DEBUG: IN TẤT CẢ PROMPT QUANH VỊ TRÍ ==========
+local function debugNearbyPrompts(pos, radius)
+    radius = radius or 15
+    log("=== DEBUG PROMPTS NEAR " .. tostring(pos) .. " ===")
+    for _, v in ipairs(workspace:GetDescendants()) do
+        if v:IsA("ProximityPrompt") then
+            local parent = v.Parent
+            local pcf
+            if parent:IsA("BasePart") then
+                pcf = parent.CFrame
+            elseif parent:IsA("Model") then
+                pcf = parent:GetPivot()
+            end
+            if pcf and (pcf.Position - pos).Magnitude <= radius then
+                log(string.format("  Found: %s | ObjectText=%s | Action=%s | Enabled=%s | Path=%s",
+                    v.Name, v.ObjectText, v.ActionText, tostring(v.Enabled), v:GetFullName()))
+            end
+        end
+    end
+end
+
+-- ========== CHỜ PROMPT SẴN SÀNG ==========
+local function waitPromptReady(path, maxWait)
+    local startTime = tick()
+    maxWait = maxWait or CONFIG.WAIT_PROMPT_MAX
+    while tick() - startTime < maxWait do
+        local p = findByPath(path)
+        if p and p:IsA("ProximityPrompt") then
+            local parent = p.Parent
+            if parent and parent:IsDescendantOf(workspace) and p.Enabled then
+                return p
+            end
+        end
+        task.wait(0.05)
+    end
+    local p = findByPath(path)
+    if p and p:IsA("ProximityPrompt") then return p end
+    return nil
+end
+
+-- ========== ANTI-NẰM ==========
+local function startAntiNam()
+    if antiNamActive then return end
+    antiNamActive = true
+    local function fixChar()
+        if not char or not char.Parent then return end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum then return end
+        pcall(function()
+            hum.PlatformStand = false
+            hum.Sit = false
+        end)
+        pcall(function()
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            hum:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+        for _, v in ipairs(char:GetDescendants()) do
+            if v:IsA("BasePart") and v.Name ~= "HumanoidRootPart" and v.Anchored then
+                pcall(function() v.Anchored = false end)
+            end
+        end
+    end
+    fixChar()
+    table.insert(antiNamConns, RunService.Heartbeat:Connect(fixChar))
+    task.delay(CONFIG.ANTI_NAM_TIME, function()
+        antiNamActive = false
+        for _, c in ipairs(antiNamConns) do c:Disconnect() end
+        table.clear(antiNamConns)
+    end)
+end
+
+-- ========== FIRE PROMPT (NHIỀU CÁCH) ==========
+local function firePrompt(prompt)
+    if not prompt or not prompt.Parent then return false, "no parent" end
+    if not prompt.Enabled then return false, "disabled" end
+
+    -- Cách 1: fireproximityprompt
+    if fireproximityprompt then
+        local ok, err = pcall(fireproximityprompt, prompt)
+        if ok then return true, "fireproximityprompt" end
+        log("fireproximityprompt fail: " .. tostring(err))
+    end
+
+    -- Cách 2: prompt:Fire()
+    local ok, err = pcall(function()
+        if prompt.Fire then prompt:Fire() end
+    end)
+    if ok then return true, "prompt:Fire" end
+
+    -- Cách 3: trigger qua InputHoldBegin (một số game dùng ProximityPromptService)
+    local ok2 = pcall(function()
+        local PPS = game:GetService("ProximityPromptService")
+        -- Không có API trực tiếp, thử set InputHoldBegin
+    end)
+
+    return false, "all methods failed"
+end
+
+-- ========== TELE TỚI PROMPT ==========
+local function teleToPrompt(entry)
+    local prompt = findByPath(entry.path)
+    if not prompt or not prompt:IsA("ProximityPrompt") then
+        return nil
+    end
+    local targetCF
+    if entry.pos then
+        targetCF = CFrame.new(entry.pos + Vector3.new(0, 0, -CONFIG.TP_DISTANCE))
+    else
+        local parent = prompt.Parent
+        if parent and parent:IsA("BasePart") then
+            targetCF = parent.CFrame * CFrame.new(0, 0, -CONFIG.TP_DISTANCE)
+        elseif parent and parent:IsA("Model") then
+            targetCF = parent:GetPivot() * CFrame.new(0, 0, -CONFIG.TP_DISTANCE)
+        end
+    end
+    if not targetCF then return nil end
+    pcall(function() hrp.CFrame = targetCF end)
+    return prompt
+end
+
+-- ========== CHẠY TOÀN BỘ ==========
+local function runAll()
+    if isRunning then log("Đang chạy rồi"); return end
+    isRunning = true
+    log("Bắt đầu chạy...")
+
+    task.spawn(function()
+        local originCF = hrp.CFrame
+        local okCount, failCount = 0, 0
+
+        for i, entry in ipairs(PROMPT_LIST) do
+            log("--- [" .. i .. "] " .. entry.name .. " ---")
+            teleToPrompt(entry)
+            task.wait(CONFIG.WAIT_PROMPT_LOAD)
+
+            local prompt = waitPromptReady(entry.path, CONFIG.WAIT_PROMPT_MAX)
+            if prompt then
+                local ok, method = firePrompt(prompt)
+                if ok then
+                    okCount = okCount + 1
+                    log("  ✅ OK via " .. tostring(method))
+                else
+                    failCount = failCount + 1
+                    log("  ❌ FAIL: " .. tostring(method))
+                    -- DEBUG: tìm prompt cùng ObjectText
+                    log("  🔍 Tìm prompt thay thế quanh pos...")
+                    debugNearbyPrompts(entry.pos, 15)
+                end
+            else
+                failCount = failCount + 1
+                log("  ❌ Không tìm thấy prompt tại path: " .. entry.path)
+                log("  🔍 Tìm prompt theo ObjectText...")
+                local objText = entry.name .. " lights"
+                local alts = findPromptByObjectText(objText)
+                if #alts > 0 then
+                    for _, alt in ipairs(alts) do
+                        log("  → Alternative: " .. alt:GetFullName() .. " | Enabled=" .. tostring(alt.Enabled))
+                    end
+                else
+                    log("  → Không có prompt nào với ObjectText chứa '" .. objText .. "'")
+                end
+                debugNearbyPrompts(entry.pos, 15)
+            end
+            task.wait(CONFIG.DELAY_BETWEEN)
+        end
+
+        pcall(function() hrp.CFrame = originCF end)
+        startAntiNam()
+        log(string.format("Xong! OK=%d FAIL=%d", okCount, failCount))
+        isRunning = false
+    end)
+end
+
+-- ========== PHÍM K ==========
+table.insert(conns, UIS.InputBegan:Connect(function(input)
+    if input.KeyCode == Enum.KeyCode.K then
+        log("K pressed (UIS)")
+        runAll()
+    end
+end))
+
+table.insert(conns, { Disconnect = function()
+    pcall(function() CAS:UnbindAction("LongBeo_PlayK") end)
+end })
+CAS:BindAction("LongBeo_PlayK", function(_, state)
+    if state == Enum.UserInputState.Begin then
+        log("K pressed (CAS)")
+        runAll()
+    end
+    return Enum.ContextActionResult.Pass
+end, false, Enum.KeyCode.K)
+
+local lastK = false
+table.insert(conns, RunService.Heartbeat:Connect(function()
+    local k = UIS:IsKeyDown(Enum.KeyCode.K)
+    if k and not lastK then
+        log("K pressed (Heartbeat)")
+        runAll()
+    end
+    lastK = k
+end))
+
+-- ========== GUI ==========
+local gui = Instance.new("ScreenGui")
+gui.Name = "LongBeo_PromptPlayer"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 2147483647
+gui.Parent = player:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame", gui)
+mainFrame.Size = UDim2.new(0, 170, 0, 75)
+mainFrame.Position = UDim2.new(0, 20, 0, 80)
+mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+mainFrame.BackgroundTransparency = 0.15
+mainFrame.BorderSizePixel = 0
+Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", mainFrame).Color = Color3.fromRGB(255, 40, 40)
+
+local status = Instance.new("TextLabel", mainFrame)
+status.Size = UDim2.new(1, -10, 0, 22)
+status.Position = UDim2.new(0, 5, 0, 4)
+status.BackgroundTransparency = 1
+status.Text = "Press K or Click"
+status.Font = Enum.Font.SourceSansBold
+status.TextSize = 12
+status.TextColor3 = Color3.fromRGB(255, 60, 60)
+
+local playBtn = Instance.new("TextButton", mainFrame)
+playBtn.Size = UDim2.new(0, 75, 0, 30)
+playBtn.Position = UDim2.new(0, 8, 0, 32)
+playBtn.Text = "▶ PLAY"
+playBtn.Font = Enum.Font.SourceSansBold
+playBtn.TextSize = 13
+playBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+playBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+playBtn.BorderSizePixel = 0
+Instance.new("UICorner", playBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UIStroke", playBtn).Color = Color3.fromRGB(255, 40, 40)
+
+playBtn.MouseButton1Click:Connect(function()
+    log("Play button clicked")
+    runAll()
+end)
+
+local debugBtn = Instance.new("TextButton", mainFrame)
+debugBtn.Size = UDim2.new(0, 75, 0, 30)
+debugBtn.Position = UDim2.new(1, -83, 0, 32)
+debugBtn.Text = "🔍 DEBUG"
+debugBtn.Font = Enum.Font.SourceSansBold
+debugBtn.TextSize = 11
+debugBtn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+debugBtn.TextColor3 = Color3.fromRGB(255, 200, 100)
+debugBtn.BorderSizePixel = 0
+Instance.new("UICorner", debugBtn).CornerRadius = UDim.new(0, 6)
+
+debugBtn.MouseButton1Click:Connect(function()
+    log("=== DEBUG ALL LAUNDRY ===")
+    local alts = findPromptByObjectText("Laundry")
+    for _, alt in ipairs(alts) do
+        log("Found: " .. alt:GetFullName() .. " | Enabled=" .. tostring(alt.Enabled))
+    end
+    debugNearbyPrompts(Vector3.new(30.1, 5.2, -5.6), 20)
+end)
+
+task.spawn(function()
+    while task.wait(0.1) do
+        if isRunning then
+            status.Text = "▶ Running..."
+            status.TextColor3 = Color3.fromRGB(255, 200, 0)
+        elseif antiNamActive then
+            status.Text = "🛡️ Anti-Nằm..."
+            status.TextColor3 = Color3.fromRGB(0, 200, 255)
+        else
+            status.Text = "Press K or Click"
+            status.TextColor3 = Color3.fromRGB(255, 60, 60)
+        end
+    end
+end)
+
+_G.__LongBeo_PromptCleanup = function()
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    table.clear(conns)
+    if charConn then charConn:Disconnect() end
+    for _, c in ipairs(antiNamConns) do c:Disconnect() end
+    table.clear(antiNamConns)
+    if gui then gui:Destroy() end
+end
+
+log("✅ Loaded! Ấn K hoặc click PLAY")
+log("Click 🔍 DEBUG để tìm prompt Laundry thay thế")
