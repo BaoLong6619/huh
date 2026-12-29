@@ -1,0 +1,67 @@
+--------------------------------------------------
+-- 🔥 LOGIC PHÍM H (CHỈNH NHANH GIÁ TRỊ) — TRÍCH RIÊNG
+--------------------------------------------------
+-- Yêu cầu: biến `box` (TextBox), `main` (Frame chứa GUI), và biến `_G.HeadSize` (hoặc biến target)
+-- Khi bấm H: hiện GUI + delay 0.11s + focus TextBox + xóa sạch số cũ
+-- Khi đang nhập: chỉ nhận phím số 0-9; bấm phím KHÁC số => SET giá trị + ẨN GUI
+
+local UIS = game:GetService("UserInputService")
+
+local enteringValue = false
+
+-- Bước 1: Bắt phím H để bắt đầu nhập
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+
+	if input.KeyCode == Enum.KeyCode.H then
+		main.Visible = true
+		enteringValue = true
+
+		task.delay(0.11, function()
+			if not main or not main.Parent then return end
+			box:CaptureFocus()
+			box.Text = ""
+			box.CursorPosition = 1
+		end)
+	end
+end)
+
+-- Bước 2: Khi đang nhập, lắng nghe phím
+UIS.InputBegan:Connect(function(input, gameProcessed)
+	if not enteringValue then return end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+	local key = input.KeyCode
+
+	-- Kiểm tra phím số (KeyCode Zero -> Nine)
+	local isNumberKey = false
+	if key.Value >= Enum.KeyCode.Zero.Value and key.Value <= Enum.KeyCode.Nine.Value then
+		isNumberKey = true
+	end
+
+	-- Phím số => để TextBox xử lý bình thường
+	if isNumberKey then
+		return
+	end
+
+	-- Phím KHÔNG phải số => SET giá trị + ẨN GUI
+	local currentText = box.Text
+	if currentText ~= "" then
+		local numVal = tonumber(currentText)
+		if numVal then
+			_G.HeadSize = numVal      -- 🔥 SET giá trị tại đây
+			box.Text = tostring(numVal)
+		else
+			box.Text = tostring(_G.HeadSize)
+		end
+	else
+		box.Text = tostring(_G.HeadSize)
+	end
+
+	main.Visible = false
+	enteringValue = false
+
+	pcall(function()
+		box:ReleaseFocus()
+	end)
+end)
