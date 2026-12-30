@@ -9,20 +9,15 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
--- CẤU HÌNH TỐI ƯU SIÊU NHANH
-local CHECK_INTERVAL = 0
-local CLICK_COOLDOWN = 0.015
-local CLICK_DELAY = 0
-local USE_RAYCAST = true
+-- CẤU HÌNH TỐI ĐA
 local RAY_DISTANCE = 500
+local CACHE_INTERVAL = 0.5
+local DEBUG_LOG = false
 
 -- Trạng thái
-local enabled = true
+local enabled = false
 local currentMouse = 0
-local lastCheck = 0
-local lastClick = 0
-local currentTarget = nil
-local targetSince = nil
+local lastTargetModel = nil
 
 local mouseNames = { "TRÁI", "PHẢI", "GIỮA" }
 
@@ -34,73 +29,77 @@ local excludeList = {}
 
 local targetCache = {}
 local lastCacheUpdate = 0
-local CACHE_INTERVAL = 0.5
 
--- ✅ FIX: cache character parts để không GetChildren mỗi frame
-local partCache = {}
-local lastPartCacheUpdate = 0
-local PART_CACHE_INTERVAL = 0.25
+local mousePos = Vector2.new(0, 0)
+
+-- ✅ LOCALIZE ĐÚNG CÁCH (dùng method qua instance, không qua bảng Instance)
+local VIM = VirtualInputManager
+local GAME = game
+local RAYCAST = Workspace.Raycast
+local VIEWPORT_TO_RAY = Camera.ViewportPointToRay
+local GET_MOUSE = UserInputService.GetMouseLocation
+local GET_PLAYER_FROM_CHAR = Players.GetPlayerFromCharacter
+local CLOCK = os.clock
+local SEND_MB = VIM.SendMouseButtonEvent
 
 local function refreshTargetCache()
     table.clear(targetCache)
-    table.clear(partCache)
+
     for _, player in ipairs(Players:GetPlayers()) do
-        if player ~= LocalPlayer and player.Character then
-            local hum = player.Character:FindFirstChildOfClass("Humanoid")
-            if hum and hum.Health > 0 then
-                targetCache[player.Character] = "Player"
-                local parts = {}
-                for _, part in ipairs(player.Character:GetChildren()) do
-                    if part:IsA("BasePart") then
-                        parts[#parts + 1] = part
-                    end
+        if player ~= LocalPlayer then
+            local char = player.Character
+            if char then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    targetCache[char] = "Player"
                 end
-                partCache[player.Character] = parts
             end
         end
     end
+
     for _, obj in ipairs(Workspace:GetChildren()) do
         if obj:IsA("Model") then
-            local n = obj.Name:lower()
-            if n:find("bot") or n:find("npc") or n:find("dummy") then
+            local hum = obj:FindFirstChildOfClass("Humanoid")
+            if hum and hum.Health > 0 then
                 targetCache[obj] = "NPC/Bot"
-                local parts = {}
-                for _, part in ipairs(obj:GetChildren()) do
-                    if part:IsA("BasePart") then
-                        parts[#parts + 1] = part
-                    end
-                end
-                partCache[obj] = parts
             end
         end
     end
-    lastCacheUpdate = tick()
-    lastPartCacheUpdate = tick()
+
+    lastCacheUpdate = CLOCK()
 end
 
+-- ✅ SỬA: gọi method đúng cách
 local function isTargetModel(model)
     if not model then return false, nil end
+
     local t = targetCache[model]
     if t then return true, t end
+
     local humanoid = model:FindFirstChildOfClass("Humanoid")
-    if humanoid and model ~= LocalPlayer.Character then
-        -- ✅ FIX: thêm ngay vào cache để frame sau không phải FindFirstChildOfClass lại
-        targetCache[model] = "Player/Bot"
-        local parts = {}
-        for _, part in ipairs(model:GetChildren()) do
-            if part:IsA("BasePart") then
-                parts[#parts + 1] = part
-            end
+    if humanoid and humanoid.Health > 0 and model ~= LocalPlayer.Character then
+        local player = GET_PLAYER_FROM_CHAR(Players, model)
+        if player and player ~= LocalPlayer then
+            targetCache[model] = "Player"
+            return true, "Player"
+        else
+            targetCache[model] = "NPC/Bot"
+            return true, "NPC/Bot"
         end
-        partCache[model] = parts
-        return true, "Player/Bot"
     end
+
     return false, nil
 end
 
-local function checkRaycast()
-    local mousePos = UserInputService:GetMouseLocation()
-    local ray = Camera:ViewportPointToRay(mousePos.X, mousePos.Y)
+local function doClick()
+    local btn = currentMouse
+    local x, y = mousePos.X, mousePos.Y
+    SEND_MB(VIM, x, y, btn, true, GAME, 0)
+    SEND_MB(VIM, x, y, btn, false, GAME, 0)
+end
+
+RunService.Heartbeat:Connect(function()
+    mousePos = GET_MOUSE(UserInputService)
 
     local char = LocalPlayer.Character
     if char and excludeList[1] ~= char then
@@ -108,83 +107,40 @@ local function checkRaycast()
         rayParams.FilterDescendantsInstances = excludeList
     end
 
-    local result = Workspace:Raycast(ray.Origin, ray.Direction * RAY_DISTANCE, rayParams)
-    if result and result.Instance then
-        local model = result.Instance:FindFirstAncestorOfClass("Model")
-        if model then
-            local isTarget, targetType = isTargetModel(model)
-            if isTarget then
-                return true, model.Name, targetType
-            end
-        end
-    end
-    return false, nil, nil
-end
-
-local function checkScreenDistance()
-    local mousePos = UserInputService:GetMouseLocation()
-    local AIM_RADIUS = 10
-    local AIM_RADIUS_SQ = AIM_RADIUS * AIM_RADIUS
-
-    for model, _ in pairs(targetCache) do
-        if model and model.Parent then
-            local parts = partCache[model]
-            if parts then
-                for _, part in ipairs(parts) do
-                    if part.Parent then
-                        local screenPos, onScreen = Camera:WorldToViewportPoint(part.Position)
-                        if onScreen then
-                            local dx = screenPos.X - mousePos.X
-                            local dy = screenPos.Y - mousePos.Y
-                            if dx*dx + dy*dy <= AIM_RADIUS_SQ then
-                                return true, model.Name, "Player"
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return false, nil, nil
-end
-
-local function doClick()
-    local pos = UserInputService:GetMouseLocation()
-    local btn = currentMouse
-    VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, btn, true, game, 0)
-    VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, btn, false, game, 0)
-end
-
-RunService.Heartbeat:Connect(function()
     if not enabled then return end
 
-    local now = tick()
+    local now = CLOCK()
 
     if now - lastCacheUpdate >= CACHE_INTERVAL then
         refreshTargetCache()
     end
 
-    local found, name, targetType
-    if USE_RAYCAST then
-        found, name, targetType = checkRaycast()
-    else
-        found, name, targetType = checkScreenDistance()
+    local ray = VIEWPORT_TO_RAY(Camera, mousePos.X, mousePos.Y)
+    local result = RAYCAST(Workspace, ray.Origin, ray.Direction * RAY_DISTANCE, rayParams)
+
+    if not result or not result.Instance then
+        lastTargetModel = nil
+        return
     end
 
-    if found then
-        if currentTarget ~= name then
-            currentTarget = name
-            targetSince = now
-        end
+    -- ✅ SỬA: gọi method đúng cách
+    local model = result.Instance:FindFirstAncestorOfClass("Model")
+    if not model then
+        lastTargetModel = nil
+        return
+    end
 
-        if (now - targetSince) >= CLICK_DELAY and (now - lastClick) >= CLICK_COOLDOWN then
-            lastClick = now
-            doClick()
-            print("[AutoClick] 🔥 Bắn: " .. name .. " (" .. (targetType or "?") .. ")")
-        end
-    else
-        currentTarget = nil
-        targetSince = nil
+    local isTarget, targetType = isTargetModel(model)
+    if not isTarget then
+        lastTargetModel = nil
+        return
+    end
+
+    lastTargetModel = model
+    doClick()
+
+    if DEBUG_LOG then
+        print("[AutoClick] 🔥 Bắn: " .. model.Name .. " (" .. (targetType or "?") .. ")")
     end
 end)
 
@@ -194,8 +150,7 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
     if input.KeyCode == Enum.KeyCode.Z then
         enabled = not enabled
         if not enabled then
-            currentTarget = nil
-            targetSince = nil
+            lastTargetModel = nil
         end
         print("[AutoClick] " .. (enabled and "🔥 ĐÃ BẬT" or "⛔ ĐÃ TẮT"))
 
@@ -207,5 +162,5 @@ end)
 
 refreshTargetCache()
 
-print("[AutoClick] Loaded! 🔥 SIÊU NHANH - Bắn ngay khi thấy mục tiêu")
+print("[AutoClick] Loaded! 🔥 TỐC ĐỘ TỐI ĐA")
 print("[AutoClick] Z = Bật/Tắt | X = Đổi chuột")
