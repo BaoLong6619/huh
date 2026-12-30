@@ -1,3 +1,4 @@
+task.wait(2)
 -- Services
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -9,13 +10,18 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = Workspace.CurrentCamera
 
 -- CẤU HÌNH CHECK SIÊU KĨ
-local CHECK_INTERVAL = 0.03   -- Kiểm tra mỗi 0.03s
-local CLICK_COOLDOWN = 0.08   -- Nghỉ giữa các lần click
-local CLICK_DELAY = 0.023    -- 🔥 Delay 0.05s trước khi bắn
+local CHECK_INTERVAL = 0.01   -- Kiểm tra mỗi 0.03s
+local CLICK_COOLDOWN = 0.02   -- Nghỉ giữa các lần click
+local CLICK_DELAY = 0    -- 🔥 Delay 0.023s trước khi bắn
 local USE_RAYCAST = true      -- Dùng raycast để check chính xác (khuyên bật)
 
+-- 🔥 CẤU HÌNH CHECK WALL
+local CHECK_WALL = true          -- Bật/tắt check vật cản giữa mình và mục tiêu
+local WALL_CHECK_FROM_HEAD = true -- true: ray từ đầu mình; false: ray từ camera
+local WALL_IGNORE_TRANSPARENT = true -- Bỏ qua part trong suốt (CanCollide=false / Transparency>=1)
+
 -- Trạng thái
-local enabled = true          -- 🔥 MẶC ĐỊNH BẬT
+local enabled = true      -- 🔥 MẶC ĐỊNH BẬT
 local currentMouse = 0 -- 0: Trái, 1: Phải, 2: Giữa
 local lastCheck = 0
 local lastClick = 0
@@ -48,6 +54,65 @@ local function isTargetModel(model)
     return false, nil
 end
 
+-- 🔥 Lấy part đại diện của mục tiêu để ray check wall
+local function getTargetPart(model)
+    if not model then return nil end
+    local preferred = { "HumanoidRootPart", "Head", "Torso", "UpperTorso", "LowerTorso" }
+    for _, n in ipairs(preferred) do
+        local p = model:FindFirstChild(n)
+        if p and p:IsA("BasePart") then return p end
+    end
+    for _, p in ipairs(model:GetChildren()) do
+        if p:IsA("BasePart") then return p end
+    end
+    return nil
+end
+
+-- 🔥 CHECK WALL: có vật cản giữa mình và mục tiêu không?
+local function hasWallBetween(targetPart)
+    if not CHECK_WALL then return false end
+    if not targetPart then return false end
+
+    local origin
+    if WALL_CHECK_FROM_HEAD then
+        local char = LocalPlayer.Character
+        local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+        if not head then
+            origin = Camera.CFrame.Position
+        else
+            origin = head.Position
+        end
+    else
+        origin = Camera.CFrame.Position
+    end
+
+    local dir = targetPart.Position - origin
+    local dist = dir.Magnitude
+    if dist < 0.1 then return false end
+    dir = dir.Unit
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    local exclude = {}
+    if LocalPlayer.Character then table.insert(exclude, LocalPlayer.Character) end
+    local targetModel = targetPart:FindFirstAncestorOfClass("Model")
+    if targetModel then table.insert(exclude, targetModel) end
+    rayParams.FilterDescendantsInstances = exclude
+    rayParams.IgnoreWater = true
+
+    local result = Workspace:Raycast(origin, dir * dist, rayParams)
+    if result and result.Instance then
+        if WALL_IGNORE_TRANSPARENT then
+            local inst = result.Instance
+            if inst.Transparency >= 1 or (inst:IsA("BasePart") and inst.CanCollide == false) then
+                return false
+            end
+        end
+        return true
+    end
+    return false
+end
+
 -- Check bằng RAYCAST: chiếu tia từ camera qua vị trí chuột
 local function checkRaycast()
     local mousePos = UserInputService:GetMouseLocation()
@@ -75,6 +140,11 @@ local function checkRaycast()
         if model then
             local isTarget, targetType = isTargetModel(model)
             if isTarget then
+                -- 🔥 CHECK WALL trước khi cho phép click
+                local tPart = getTargetPart(model)
+                if hasWallBetween(tPart) then
+                    return false, nil, nil
+                end
                 return true, model.Name, targetType
             end
         end
@@ -103,6 +173,11 @@ local function checkScreenDistance()
                 if onScreen then
                     local dist = (Vector2.new(screenPos.X, screenPos.Y) - mousePos).Magnitude
                     if dist <= AIM_RADIUS then
+                        -- 🔥 CHECK WALL trước khi cho phép click
+                        local tPart = getTargetPart(character)
+                        if hasWallBetween(tPart) then
+                            return false, nil, nil
+                        end
                         return true, player.Name, "Player"
                     end
                 end
