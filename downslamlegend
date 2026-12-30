@@ -1,0 +1,130 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local player = Players.LocalPlayer
+
+-- TỔNG HỢP TOÀN BỘ ID ANIMATION
+local targetAnimationIds = {
+    -- Đòn cũ (Tay không)
+    ["91402231925177"] = true, ["135814926466342"] = true, ["107888141853305"] = true, ["132346853658730"] = true,
+    -- Đòn vũ khí (Lần 1)
+    ["76817763934239"] = true, ["107158215205776"] = true, ["118155910784497"] = true, ["94049292990999"] = true,
+    -- Đòn vũ khí (Ảnh 1)
+    ["102189338494640"] = true, ["92011043886513"] = true, ["124362540783320"] = true, ["86537950896012"] = true,
+    -- Đòn vũ khí (Ảnh 2)
+    ["89551481973581"] = true, ["116229832807839"] = true, ["138338550423132"] = true, ["89067930996367"] = true
+}
+
+local COMBO_REQUIRED = 3
+local COMBO_TIMEOUT  = 1.5
+local THIRD_HIT_DELAY = 0.35 -- chờ thêm sau animation thứ 3 trước khi nhảy
+
+local comboCount = 0
+local lastM1Time = 0
+local isEnabled = false -- Trạng thái Bật/Tắt
+local busy = false
+local currentMode = "V" -- Mặc định ban đầu là V
+
+-- Hàm giả lập bấm chuột trái (để tự đấm phát thứ 4)
+local function simulateClick()
+    VirtualUser:Button1Down(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+    task.wait(0.01)
+    VirtualUser:Button1Up(Vector2.new(0,0), workspace.CurrentCamera.CFrame)
+end
+
+-- Hàm nhảy
+local function executeFakeJump(character, humanoid)
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 50, hrp.AssemblyLinearVelocity.Z)
+        humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+    end
+end
+
+local function onAnimationPlayed(animationTrack)
+    -- Nếu đang tắt thì không làm gì cả
+    if not isEnabled or busy then return end
+
+    local animId = tostring(animationTrack.Animation.AnimationId)
+    local extractedId = string.match(animId, "%d+")
+
+    if not targetAnimationIds[extractedId] then return end
+
+    local character = player.Character
+    if not character then return end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if not humanoid then return end
+
+    local now = tick()
+    if now - lastM1Time > COMBO_TIMEOUT then
+        comboCount = 0
+    end
+
+    comboCount = comboCount + 1
+    lastM1Time = now
+
+    -- ĐÁNH ĐỦ 3 ĐÒN
+    if comboCount >= COMBO_REQUIRED then
+        busy = true
+        comboCount = 0
+        lastM1Time = 0
+
+        if character.Parent and humanoid.Health > 0 then
+            -- Chờ animation thứ 3 chạy bớt rồi mới nhảy
+            task.wait(THIRD_HIT_DELAY)
+
+            -- Nếu là chế độ C thì đợi 0.5s, chế độ V thì nhảy luôn
+            if currentMode == "C" then
+                task.wait(0.5)
+            end
+
+            -- Nhảy lên
+            executeFakeJump(character, humanoid)
+            
+            -- Đợi 0.1s để bay lên
+            task.wait(0.1)
+            
+            -- Tự động đấm phát thứ 4
+            simulateClick()
+            
+            -- Đợi animation chạy xong rồi mở khóa để đấm tiếp
+            task.wait(0.3) 
+        end
+
+        busy = false
+    end
+end
+
+local function setupCharacter(character)
+    local humanoid = character:WaitForChild("Humanoid", 5)
+    if humanoid then
+        local animator = humanoid:WaitForChild("Animator", 5)
+        if animator then
+            animator.AnimationPlayed:Connect(onAnimationPlayed)
+        end
+    end
+end
+
+if player.Character then setupCharacter(player.Character) end
+player.CharacterAdded:Connect(setupCharacter)
+
+-- PHÍM TẮT
+UserInputService.InputBegan:Connect(function(input, isProcessed)
+    if isProcessed then return end
+    
+    -- BẤM E: Bật / Tắt
+    if input.KeyCode == Enum.KeyCode.E then
+        isEnabled = not isEnabled
+        comboCount = 0
+        busy = false
+    end
+    
+    -- BẤM R: Đổi V <-> C
+    if input.KeyCode == Enum.KeyCode.R then
+        if currentMode == "V" then
+            currentMode = "C"
+        else
+            currentMode = "V"
+        end
+    end
+end)
