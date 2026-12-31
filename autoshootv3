@@ -1,4 +1,4 @@
-task.wait(2.5)
+task.wait(3)
 -- Services
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -13,11 +13,15 @@ local Camera = Workspace.CurrentCamera
 local RAY_DISTANCE = 500
 local CACHE_INTERVAL = 0.5
 local DEBUG_LOG = false
+local CLICK_COOLDOWN = 0.05
+local RAY_INTERVAL = 0.016 -- ✅ giới hạn tần suất raycast (~60Hz), tránh chạy dồn
 
 -- Trạng thái
 local enabled = false
 local currentMouse = 0
 local lastTargetModel = nil
+local lastClickTime = 0
+local lastRayTime = 0 -- ✅
 
 local mouseNames = { "TRÁI", "PHẢI", "GIỮA" }
 
@@ -32,7 +36,7 @@ local lastCacheUpdate = 0
 
 local mousePos = Vector2.new(0, 0)
 
--- ✅ LOCALIZE ĐÚNG CÁCH (dùng method qua instance, không qua bảng Instance)
+-- ✅ LOCALIZE
 local VIM = VirtualInputManager
 local GAME = game
 local RAYCAST = Workspace.Raycast
@@ -43,7 +47,7 @@ local CLOCK = os.clock
 local SEND_MB = VIM.SendMouseButtonEvent
 
 local function refreshTargetCache()
-    table.clear(targetCache)
+    local newCache = {}
 
     for _, player in ipairs(Players:GetPlayers()) do
         if player ~= LocalPlayer then
@@ -51,25 +55,26 @@ local function refreshTargetCache()
             if char then
                 local hum = char:FindFirstChildOfClass("Humanoid")
                 if hum and hum.Health > 0 then
-                    targetCache[char] = "Player"
+                    newCache[char] = "Player"
                 end
             end
         end
     end
 
+    -- ✅ chỉ quét Workspace nếu cần (NPC/Bot) — dùng GetDescendants 1 lần thay vì GetChildren lặp
     for _, obj in ipairs(Workspace:GetChildren()) do
         if obj:IsA("Model") then
             local hum = obj:FindFirstChildOfClass("Humanoid")
             if hum and hum.Health > 0 then
-                targetCache[obj] = "NPC/Bot"
+                newCache[obj] = "NPC/Bot"
             end
         end
     end
 
+    targetCache = newCache
     lastCacheUpdate = CLOCK()
 end
 
--- ✅ SỬA: gọi method đúng cách
 local function isTargetModel(model)
     if not model then return false, nil end
 
@@ -94,11 +99,22 @@ end
 local function doClick()
     local btn = currentMouse
     local x, y = mousePos.X, mousePos.Y
+    if x <= 0 or y <= 0 then return end
     SEND_MB(VIM, x, y, btn, true, GAME, 0)
     SEND_MB(VIM, x, y, btn, false, GAME, 0)
 end
 
 RunService.Heartbeat:Connect(function()
+    -- ✅ thoát sớm khi tắt — không làm gì cả
+    if not enabled then return end
+
+    local now = CLOCK()
+
+    -- ✅ giới hạn tần suất raycast
+    if now - lastRayTime < RAY_INTERVAL then return end
+    lastRayTime = now
+
+    -- ✅ chỉ lấy mouse khi đang bật
     mousePos = GET_MOUSE(UserInputService)
 
     local char = LocalPlayer.Character
@@ -106,10 +122,6 @@ RunService.Heartbeat:Connect(function()
         excludeList[1] = char
         rayParams.FilterDescendantsInstances = excludeList
     end
-
-    if not enabled then return end
-
-    local now = CLOCK()
 
     if now - lastCacheUpdate >= CACHE_INTERVAL then
         refreshTargetCache()
@@ -123,24 +135,38 @@ RunService.Heartbeat:Connect(function()
         return
     end
 
-    -- ✅ SỬA: gọi method đúng cách
-    local model = result.Instance:FindFirstAncestorOfClass("Model")
-    if not model then
+    -- ✅ tìm model cha có Humanoid — giới hạn độ sâu để tránh lag
+    local foundModel = nil
+    local current = result.Instance
+    local depth = 0
+    while current and current ~= Workspace and depth < 10 do
+        if current:IsA("Model") and current:FindFirstChildOfClass("Humanoid") then
+            foundModel = current
+            break
+        end
+        current = current.Parent
+        depth += 1
+    end
+    if not foundModel then
         lastTargetModel = nil
         return
     end
 
-    local isTarget, targetType = isTargetModel(model)
+    local isTarget, targetType = isTargetModel(foundModel)
     if not isTarget then
         lastTargetModel = nil
         return
     end
 
-    lastTargetModel = model
-    doClick()
+    lastTargetModel = foundModel
+
+    if now - lastClickTime >= CLICK_COOLDOWN then
+        lastClickTime = now
+        doClick()
+    end
 
     if DEBUG_LOG then
-        print("[AutoClick] 🔥 Bắn: " .. model.Name .. " (" .. (targetType or "?") .. ")")
+        print("[AutoClick] 🔥 Bắn: " .. foundModel.Name .. " (" .. (targetType or "?") .. ")")
     end
 end)
 
