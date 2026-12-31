@@ -1,0 +1,166 @@
+-- Script tạo Part dưới chân, cách 100000 studs, tự động bật khi load
+-- Nếu player di chuyển ra khỏi vị trí, sẽ kéo về liên tục
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local LocalPlayer = Players.LocalPlayer
+
+-- Xóa GUI cũ nếu có
+if LocalPlayer:WaitForChild("PlayerGui"):FindFirstChild("AnchorGUI") then
+    LocalPlayer.PlayerGui.AnchorGUI:Destroy()
+end
+
+-- Tạo ScreenGui
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AnchorGUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Tạo nút bật/tắt
+local toggleButton = Instance.new("TextButton")
+toggleButton.Name = "ToggleButton"
+toggleButton.Size = UDim2.new(0, 120, 0, 40)
+toggleButton.Position = UDim2.new(0, 20, 0.5, -20)
+toggleButton.BackgroundColor3 = Color3.fromRGB(0, 170, 0)
+toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleButton.Text = "ON"
+toggleButton.TextScaled = true
+toggleButton.Font = Enum.Font.GothamBold
+toggleButton.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = toggleButton
+
+-- Biến trạng thái
+local isActive = false
+local anchorPart = nil
+local connection = nil
+local OFFSET = Vector3.new(0, 100000, 0) -- khoảng cách lên trên
+
+-- Hàm tạo Part DƯỚI CHÂN
+local function createAnchorPart()
+    local character = LocalPlayer.Character
+    if not character then return nil end
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+
+    -- Xóa part cũ nếu có
+    if anchorPart and anchorPart.Parent then
+        anchorPart:Destroy()
+    end
+
+    local part = Instance.new("Part")
+    part.Name = "AnchorPart_" .. LocalPlayer.Name
+    part.Size = Vector3.new(12, 1, 12) -- tấm phẳng để đứng lên
+    part.Anchored = true
+    part.CanCollide = true
+    part.Transparency = 0.3
+    part.Color = Color3.fromRGB(255, 0, 0)
+    part.Material = Enum.Material.Neon
+    -- Đặt part DƯỚI CHÂN: hrp.Position - (0, 100000, 0) và lùi xuống 1 chút để đứng lên
+    part.Position = hrp.Position + OFFSET - Vector3.new(0, 3.5, 0)
+    part.Parent = workspace
+
+    -- Hiệu ứng phát sáng
+    local light = Instance.new("PointLight")
+    light.Color = Color3.fromRGB(255, 0, 0)
+    light.Range = 20
+    light.Brightness = 2
+    light.Parent = part
+
+    return part
+end
+
+-- Hàm teleport lên đứng trên part
+local function teleportToAnchor()
+    local character = LocalPlayer.Character
+    if not character then return end
+    local hrp = character:FindFirstChild("HumanoidRootPart")
+    if not hrp or not anchorPart or not anchorPart.Parent then return end
+
+    -- Đặt HRP cao hơn mặt part một khoảng để đứng lên (HRP cao ~3 studs)
+    local standPos = anchorPart.Position + Vector3.new(0, anchorPart.Size.Y / 2 + 3, 0)
+    hrp.CFrame = CFrame.new(standPos)
+    hrp.AssemblyLinearVelocity = Vector3.zero
+end
+
+-- Bật chức năng
+local function activate()
+    if isActive then return end
+    isActive = true
+    toggleButton.Text = "ON"
+    toggleButton.BackgroundColor3 = Color3.fromRGB(0, 170, 0)
+
+    anchorPart = createAnchorPart()
+    if not anchorPart then
+        warn("Không thể tạo Anchor Part!")
+        isActive = false
+        return
+    end
+
+    -- Teleport ngay lập tức
+    teleportToAnchor()
+
+    -- Liên tục kiểm tra và kéo về nếu ra chỗ khác
+    connection = RunService.Heartbeat:Connect(function()
+        if not isActive then return end
+        local character = LocalPlayer.Character
+        if not character then return end
+        local hrp = character:FindFirstChild("HumanoidRootPart")
+        if not hrp or not anchorPart or not anchorPart.Parent then return end
+
+        local standPos = anchorPart.Position + Vector3.new(0, anchorPart.Size.Y / 2 + 3, 0)
+        local distance = (hrp.Position - standPos).Magnitude
+        if distance > 5 then
+            hrp.CFrame = CFrame.new(standPos)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+        end
+    end)
+end
+
+-- Tắt chức năng
+local function deactivate()
+    if not isActive then return end
+    isActive = false
+    toggleButton.Text = "OFF"
+    toggleButton.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+
+    if connection then
+        connection:Disconnect()
+        connection = nil
+    end
+
+    if anchorPart and anchorPart.Parent then
+        anchorPart:Destroy()
+        anchorPart = nil
+    end
+end
+
+-- Click nút
+toggleButton.MouseButton1Click:Connect(function()
+    if isActive then
+        deactivate()
+    else
+        activate()
+    end
+end)
+
+-- Xử lý khi nhân vật respawn
+LocalPlayer.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    if isActive then
+        anchorPart = createAnchorPart()
+        teleportToAnchor()
+    end
+end)
+
+-- TỰ ĐỘNG BẬT KHI LOAD
+task.spawn(function()
+    local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    character:WaitForChild("HumanoidRootPart", 5)
+    task.wait(0.5)
+    activate()
+end)
+
+print("[AnchorGUI] Đã load và tự động bật!")
