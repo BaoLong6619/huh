@@ -1,0 +1,176 @@
+--[[
+============================================================
+  Auto G + Number Repeater (Luau) - CHẶN INPUT SỐ GỐC
+============================================================
+  MÔ TẢ:
+    - Khi BẬT: chặn hoàn toàn input số (0-9) của game.
+    - Khi ấn một số [1] -> tự động ấn G rồi ấn lại [1].
+    - Ấn J để BẬT / TẮT chức năng.
+
+  CÁCH DÙNG:
+    1. Chạy script trong executor (Roblox).
+    2. Ấn số 0-9 -> game không nhận số gốc, script gửi G + số.
+    3. Ấn J -> tắt chặn (game nhận số bình thường).
+    4. Ấn J lần nữa -> bật lại.
+
+  CƠ CHẾ:
+    - Dùng ContextActionService:BindAction để bind phím số 0-9.
+    - Callback trả về Enum.ContextActionResult.Sink -> CHẶN game
+      nhận phím số gốc.
+    - Dùng VirtualInputManager:SendKeyEvent để mô phỏng phím G và số.
+    - Có cờ LOCK để tránh callback bị kích hoạt lại trong lúc
+      script đang gửi phím (chống lặp vô hạn).
+    - Nếu đang xử lý mà ấn số khác -> chỉ giữ số MỚI NHẤT,
+      chờ xử lý xong mới thực hiện.
+
+  TINH CHỈNH TỐC ĐỘ (nếu vẫn miss):
+    - HOLD_TIME      : thời gian giữ phím (mặc định 0.03s)
+    - WAIT_AFTER_G   : chờ sau khi gửi G (mặc định 0.08s)
+    - WAIT_BEFORE_RETRY : chờ trước khi retry số (mặc định 0.06s)
+    - RETRY_COUNT    : số lần gửi lại số (mặc định 0)
+
+  LƯU Ý:
+    - ContextActionService chặn được input ở cấp game/UI.
+    - Nếu game đọc phím trực tiếp qua UserInputService mà không
+      qua CAS, có thể vẫn nhận số gốc (hiếm gặp).
+============================================================
+]]
+
+local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+-- ==================== CẤU HÌNH ====================
+local HOLD_TIME          = 0.03   -- thời gian giữ phím
+local WAIT_AFTER_G       = 0.08   -- chờ sau khi gửi G
+local WAIT_BEFORE_RETRY  = 0.06   -- chờ trước khi retry số
+local RETRY_COUNT        = 0      -- số lần gửi lại số (0 = không retry)
+
+local enabled = true
+local ACTION_NAME = "AutoG_BlockNumbers"
+
+-- Cờ khóa: true = đang xử lý, không nhận callback mới
+local isProcessing = false
+-- Lưu số mới nhất nếu đang xử lý mà ấn số khác
+local pendingKeyCode = nil
+
+local numberKeys = {
+    [Enum.KeyCode.Zero]  = "0",
+    [Enum.KeyCode.One]   = "1",
+    [Enum.KeyCode.Two]   = "2",
+    [Enum.KeyCode.Three] = "3",
+    [Enum.KeyCode.Four]  = "4",
+    [Enum.KeyCode.Five]  = "5",
+    [Enum.KeyCode.Six]   = "6",
+    [Enum.KeyCode.Seven] = "7",
+    [Enum.KeyCode.Eight] = "8",
+    [Enum.KeyCode.Nine]  = "9",
+}
+
+-- Gửi 1 phím (down + up)
+local function pressKey(keyCode, holdTime)
+    holdTime = holdTime or HOLD_TIME
+    VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+    task.wait(holdTime)
+    VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+end
+
+-- Gửi G rồi gửi số
+local function sendGThenNumber(keyCode)
+    -- Gửi G
+    pressKey(Enum.KeyCode.G, HOLD_TIME)
+
+    -- Chờ game xử lý G
+    task.wait(WAIT_AFTER_G)
+
+    -- Gửi số lần đầu
+    pressKey(keyCode, HOLD_TIME)
+
+    -- Retry số nếu cần
+    for i = 1, RETRY_COUNT do
+        task.wait(WAIT_BEFORE_RETRY)
+        pressKey(keyCode, HOLD_TIME)
+    end
+end
+
+-- Callback khi ấn số
+local function onNumberPressed(actionName, inputState, inputObject)
+    if inputState ~= Enum.UserInputState.Begin then
+        return Enum.ContextActionResult.Pass
+    end
+
+    if not numberKeys[inputObject.KeyCode] then
+        return Enum.ContextActionResult.Pass
+    end
+
+    -- Nếu đang xử lý -> chỉ lưu số mới nhất, KHÔNG chạy chồng
+    if isProcessing then
+        pendingKeyCode = inputObject.KeyCode
+        return Enum.ContextActionResult.Sink
+    end
+
+    -- Đánh dấu đang xử lý
+    isProcessing = true
+    pendingKeyCode = nil
+
+    task.spawn(function()
+        local currentKey = inputObject.KeyCode
+
+        while currentKey do
+            -- Gửi G rồi số
+            sendGThenNumber(currentKey)
+
+            -- Nếu có số mới pending -> xử lý tiếp số mới
+            if pendingKeyCode then
+                currentKey = pendingKeyCode
+                pendingKeyCode = nil
+                -- Chờ 1 chút trước khi xử lý số mới
+                task.wait(0.05)
+            else
+                currentKey = nil
+            end
+        end
+
+        -- Xử lý xong -> mở khóa
+        isProcessing = false
+    end)
+
+    return Enum.ContextActionResult.Sink -- CHẶN game nhận phím số gốc
+end
+
+-- Bật chặn số
+local function enableBlock()
+    ContextActionService:BindAction(
+        ACTION_NAME,
+        onNumberPressed,
+        false,
+        Enum.KeyCode.Zero,
+        Enum.KeyCode.One,
+        Enum.KeyCode.Two,
+        Enum.KeyCode.Three,
+        Enum.KeyCode.Four,
+        Enum.KeyCode.Five,
+        Enum.KeyCode.Six,
+        Enum.KeyCode.Seven,
+        Enum.KeyCode.Eight,
+        Enum.KeyCode.Nine
+    )
+    print("[AutoG] BẬT - đã chặn input số")
+end
+
+-- Tắt chặn số
+local function disableBlock()
+    ContextActionService:UnbindAction(ACTION_NAME)
+    print("[AutoG] TẮT - đã bỏ chặn input số")
+end
+
+-- Khởi động
+if enabled then enableBlock() end
+
+-- Phím J để bật/tắt
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.KeyCode == Enum.KeyCode.J then
+        enabled = not enabled
+        if enabled then enableBlock() else disableBlock() end
+    end
+end)
