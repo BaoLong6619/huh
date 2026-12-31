@@ -6,6 +6,7 @@
     - Font GothamBlack, không icon
     - Giữ nguyên hố đen Interstellar + starfield + toàn bộ logic
     - TÍCH HỢP: Instant Prompt v1 & v2 PRO (7 lớp bắt prompt, toggle loại trừ)
+    - FIX: Instant v2 PRO không còn tự tương tác (bỏ auto-scan/auto-fire)
 --]]
 
 --// ===== SERVICES =====
@@ -56,14 +57,10 @@ pcall(function() SG.Parent = CoreGui end)
 if not SG.Parent then SG.Parent = LP:WaitForChild("PlayerGui") end
 
 --// ==========================================================
---  INSTANT PROMPT v2 PRO LOGIC (NEW)
+--  INSTANT PROMPT v2 PRO LOGIC (FIXED - NO AUTO INTERACT)
 --// ==========================================================
 local InstantV1Conn = nil
 local InstantV2Conns = {}
-local InstantV2ScanThread = nil
-local InstantV2GuiScanThread = nil
-local InstantV2InputThread = nil
-local InstantV2RayThread = nil
 local InstantState = 0
 
 local function StopInstantV1()
@@ -76,10 +73,6 @@ end
 local function StopInstantV2()
     for _, c in ipairs(InstantV2Conns) do c:Disconnect() end
     InstantV2Conns = {}
-    if InstantV2ScanThread then pcall(task.cancel, InstantV2ScanThread) InstantV2ScanThread = nil end
-    if InstantV2GuiScanThread then pcall(task.cancel, InstantV2GuiScanThread) InstantV2GuiScanThread = nil end
-    if InstantV2InputThread then pcall(task.cancel, InstantV2InputThread) InstantV2InputThread = nil end
-    if InstantV2RayThread then pcall(task.cancel, InstantV2RayThread) InstantV2RayThread = nil end
 end
 
 local function StopAllInstant()
@@ -102,147 +95,18 @@ local function StartInstantV2()
     StopAllInstant()
     InstantState = 2
 
-    -- LỚP 1: Bắt khi bắt đầu hold (như v1)
+    -- LỚP 1: Chỉ bắn khi người chơi BẮT ĐẦU giữ prompt
     InstantV2Conns[#InstantV2Conns+1] = ProximityService.PromptButtonHoldBegan:Connect(function(p)
         FirePromptSafe(p)
     end)
 
-    -- LỚP 2: Bắt ngay khi prompt hiện ra (trước khi hold) — chống miss prompt nhanh
-    InstantV2Conns[#InstantV2Conns+1] = ProximityService.PromptShown:Connect(function(p)
-        task.defer(function() FirePromptSafe(p) end)
-        task.delay(0.05, function() FirePromptSafe(p) end)
-        task.delay(0.15, function() FirePromptSafe(p) end)
-    end)
-
-    -- LỚP 3: Bắt khi hold kết thúc (phòng trường hợp prompt bị hủy giữa chừng)
+    -- LỚP 2: Chỉ bắn khi người chơi KẾT THÚC giữ prompt (dự phòng)
     InstantV2Conns[#InstantV2Conns+1] = ProximityService.PromptButtonHoldEnded:Connect(function(p)
         task.defer(function() FirePromptSafe(p) end)
     end)
 
-    -- LỚP 4: Quét ProximityPrompt trong Workspace (bắt prompt ẩn/custom)
-    local promptCache = {}
-    local lastRefresh = 0
-    InstantV2ScanThread = task.spawn(function()
-        while InstantState == 2 do
-            task.wait(0.08)
-            if InstantState ~= 2 then break end
-            local char = LP.Character
-            if not char then continue end
-            local root = char:FindFirstChild("HumanoidRootPart")
-            if not root then continue end
-            local rootPos = root.Position
-
-            local now = tick()
-            if now - lastRefresh > 1.5 then
-                lastRefresh = now
-                promptCache = {}
-                for _, d in ipairs(Workspace:GetDescendants()) do
-                    if d:IsA("ProximityPrompt") then
-                        promptCache[#promptCache+1] = d
-                    end
-                end
-            end
-
-            for i = 1, #promptCache do
-                local d = promptCache[i]
-                if d.Parent and d.Enabled then
-                    local parentPart = d.Parent
-                    if parentPart:IsA("BasePart") or parentPart:IsA("Attachment") then
-                        local pos = parentPart:IsA("BasePart") and parentPart.Position or parentPart.WorldPosition
-                        if (pos - rootPos).Magnitude <= (d.MaxActivationDistance + 2) then
-                            FirePromptSafe(d)
-                        end
-                    end
-                end
-            end
-        end
-    end)
-
-    -- LỚP 5: Quét GUI custom prompt (game dùng UI riêng thay ProximityPrompt)
-    InstantV2GuiScanThread = task.spawn(function()
-        while InstantState == 2 do
-            task.wait(0.2)
-            if InstantState ~= 2 then break end
-            for _, gui in ipairs(CoreGui:GetDescendants()) do
-                if gui:IsA("TextButton") or gui:IsA("ImageButton") then
-                    if gui.Visible and gui.AbsolutePosition.X > 0 then
-                        local txt = (gui.Text or ""):lower()
-                        local name = gui.Name:lower()
-                        if txt:find("interact") or txt:find("pick") or txt:find("use")
-                           or txt:find("open") or txt:find("press") or txt:find("talk")
-                           or name:find("prompt") or name:find("interact") then
-                            pcall(function() gui.MouseButton1Click:Fire() end)
-                        end
-                    end
-                end
-            end
-        end
-    end)
-
-    -- LỚP 6: Raycast xung quanh nhân vật (bắt prompt gắn trên part không có event)
-    InstantV2RayThread = task.spawn(function()
-        while InstantState == 2 do
-            task.wait(0.12)
-            if InstantState ~= 2 then break end
-            local char = LP.Character
-            if not char then continue end
-            local root = char:FindFirstChild("HumanoidRootPart")
-            if not root then continue end
-
-            local rayParams = RaycastParams.new()
-            rayParams.FilterType = Enum.RaycastFilterType.Exclude
-            rayParams.FilterDescendantsInstances = {char}
-
-            for _, dir in ipairs({
-                Vector3.new(0, 0, -3),
-                Vector3.new(0, 0, 3),
-                Vector3.new(3, 0, 0),
-                Vector3.new(-3, 0, 0),
-                Vector3.new(0, -3, 0),
-            }) do
-                local origin = root.Position + dir
-                local result = Workspace:Raycast(origin, dir.Unit * 8, rayParams)
-                if result and result.Instance then
-                    local prompt = result.Instance:FindFirstChildOfClass("ProximityPrompt")
-                    if prompt and prompt.Enabled then FirePromptSafe(prompt) end
-                    local parent = result.Instance.Parent
-                    if parent then
-                        local p2 = parent:FindFirstChildOfClass("ProximityPrompt")
-                        if p2 and p2.Enabled then FirePromptSafe(p2) end
-                    end
-                end
-            end
-        end
-    end)
-
-    -- LỚP 7: Gửi phím ảo (VirtualInputManager) cho prompt không phản hồi fireproximityprompt
-    InstantV2InputThread = task.spawn(function()
-        while InstantState == 2 do
-            task.wait(0.15)
-            if InstantState ~= 2 then break end
-            local char = LP.Character
-            if not char then continue end
-            local root = char:FindFirstChild("HumanoidRootPart")
-            if not root then continue end
-            local rootPos = root.Position
-
-            for _, d in ipairs(Workspace:GetDescendants()) do
-                if d:IsA("ProximityPrompt") and d.Enabled and d.Parent then
-                    local parentPart = d.Parent
-                    if parentPart:IsA("BasePart") or parentPart:IsA("Attachment") then
-                        local pos = parentPart:IsA("BasePart") and parentPart.Position or parentPart.WorldPosition
-                        if (pos - rootPos).Magnitude <= (d.MaxActivationDistance + 2) then
-                            pcall(function()
-                                VirtualInputManager:SendKeyEvent(true, d.KeyboardKey, false, game)
-                                task.wait(0.02)
-                                VirtualInputManager:SendKeyEvent(false, d.KeyboardKey, false, game)
-                            end)
-                        end
-                    end
-                end
-            end
-        end
-    end)
+    -- ĐÃ BỎ các lớp tự động gây tự tương tác:
+    -- PromptShown auto-fire, Workspace scan, GUI scan, Raycast, VirtualInputManager
 end
 
 local function StartInstantV1()
@@ -1280,8 +1144,6 @@ local function ToggleFB(s)
     end
 end
 
--- (ToggleInstant cũ đã được thay bằng Instant v1/v2 PRO)
-
 local ChamsActive = false
 local ChamsList = {}
 local Connections = {}
@@ -1445,7 +1307,6 @@ Section(mainPage, "VISUAL")
 Toggle(mainPage, "Fullbright", false, ToggleFB)
 
 Section(mainPage, "INTERACTION")
--- Instant Prompt v1 & v2 PRO (toggle loại trừ)
 local v1ToggleState = false
 local v2ToggleState = false
 local v1ToggleRef, v2ToggleRef
@@ -1455,7 +1316,7 @@ v1ToggleRef = Toggle(mainPage, "Instant Prompt v1", false, function(state)
     if state then
         if v2ToggleState then
             v2ToggleState = false
-            v2ToggleRef.SetVisual(false, true)
+            if v2ToggleRef and v2ToggleRef.SetVisual then v2ToggleRef.SetVisual(false, true) end
         end
         StartInstantV1()
     else
@@ -1468,7 +1329,7 @@ v2ToggleRef = Toggle(mainPage, "Instant Prompt v2 PRO", false, function(state)
     if state then
         if v1ToggleState then
             v1ToggleState = false
-            v1ToggleRef.SetVisual(false, true)
+            if v1ToggleRef and v1ToggleRef.SetVisual then v1ToggleRef.SetVisual(false, true) end
         end
         StartInstantV2()
     else
@@ -1700,7 +1561,6 @@ TweenService:Create(Main, TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingD
     Position = UDim2.new(0.5, -CFG.Size.X.Offset/2, 0.5, -CFG.Size.Y.Offset/2),
 }):Play()
 
--- Unlock chuột lần đầu nếu bật
 if _G.LongGuiAutoUnlockMouse then
     SetMouseUnlocked(true)
 end
@@ -1708,9 +1568,9 @@ end
 pcall(function()
     game:GetService("StarterGui"):SetCore("SendNotification", {
         Title = "Long Gui v5.2",
-        Text = "✦ Instant Prompt v2 PRO integrated!",
+        Text = "✦ Instant Prompt v2 PRO (fixed - no auto interact)",
         Duration = 5,
     })
 end)
 
-print("[Long Gui v5.2] Loaded! Aurora Glass Edition + Instant Prompt v2 PRO.")
+print("[Long Gui v5.2] Loaded! Instant Prompt v2 PRO fixed - no auto interact.")
