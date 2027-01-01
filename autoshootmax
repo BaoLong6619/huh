@@ -1,6 +1,6 @@
 task.wait(3)
 -- ═══════════════════════════════════════════════════════
---  AUTO-CLICKER v8 — ABSOLUTE MAX SPEED (OPTIMIZED)
+--  AUTO-CLICKER v9 — EXCLUDE-BASED, NO SELF-CHECK
 --  Z = ON/OFF  |  X = Đổi chuột
 -- ═══════════════════════════════════════════════════════
 
@@ -14,17 +14,14 @@ local LP     = Players.LocalPlayer
 local Camera = WS.CurrentCamera
 local GAME   = game
 
--- CONFIG
 local RAY_DISTANCE = 2500
 local CLICK_BURST  = 1
 
--- STATE
 local enabled   = false
 local curMouse  = 0
 local mouseNames = { "TRÁI", "PHẢI", "GIỮA" }
 local currentChar = LP.Character
 
--- PRE-ALLOCATED
 local rayParams = RaycastParams.new()
 rayParams.FilterType  = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = true
@@ -32,38 +29,30 @@ local excludeList = {}
 if currentChar then excludeList[1] = currentChar end
 rayParams.FilterDescendantsInstances = excludeList
 
--- LOCALIZE
-local RAYCAST   = WS.Raycast
-local GET_MOUSE = UIS.GetMouseLocation
-local SEND_MB   = VIM.SendMouseButtonEvent
-local RENDER    = Run.RenderStepped
-local VIEWPORT_RAY = Camera and Camera.ViewportPointToRay   -- cache method
+local RAYCAST      = WS.Raycast
+local GET_MOUSE    = UIS.GetMouseLocation
+local SEND_MB      = VIM.SendMouseButtonEvent
+local RENDER       = Run.RenderStepped
+local VIEWPORT_RAY = Camera and Camera.ViewportPointToRay
 
--- Weak-table Humanoid cache
 local humCache = setmetatable({}, { __mode = "k" })
 
--- Camera update qua signal
 WS:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
     Camera = WS.CurrentCamera
     VIEWPORT_RAY = Camera and Camera.ViewportPointToRay
 end)
 
--- ✅ Character signal — KHÔNG đọc LP.Character mỗi frame
 local function updateChar(c)
     currentChar = c
-    if c then
-        excludeList[1] = c
-        rayParams.FilterDescendantsInstances = excludeList
-    end
+    excludeList[1] = c            -- nil cũng OK, Exclude {} = không exclude gì
+    rayParams.FilterDescendantsInstances = excludeList
 end
 LP.CharacterAdded:Connect(updateChar)
 LP.CharacterRemoving:Connect(function() updateChar(nil) end)
 
--- ✅ Pre-branch burst — không check per-click
 local BURST1 = (CLICK_BURST == 1)
 local BURST  = CLICK_BURST
 
--- 🔥 HOT PATH — chạy MỖI FRAME
 RENDER:Connect(function()
     if not enabled or not Camera then return end
 
@@ -77,14 +66,14 @@ RENDER:Connect(function()
     local model = result.Instance.Parent
     if not model then return end
 
-    -- FAST PATH: humanoid cache hit
     local hum = humCache[model]
     if not hum then
         hum = model:FindFirstChildOfClass("Humanoid")
         if hum then humCache[model] = hum end
     end
 
-    if hum and hum.Health > 0 and model ~= currentChar then
+    -- ❌ BỎ: model ~= currentChar  (exclude list đã chặn)
+    if hum and hum.Health > 0 then
         if BURST1 then
             SEND_MB(VIM, mx, my, curMouse, true, GAME, 0)
             SEND_MB(VIM, mx, my, curMouse, false, GAME, 0)
@@ -97,7 +86,6 @@ RENDER:Connect(function()
         return
     end
 
-    -- SLOW PATH: walk parent chain — bắt đầu từ model.Parent (bỏ check trùng)
     local current = model.Parent
     local depth = 1
     while current and current ~= WS and depth < 8 do
@@ -107,7 +95,8 @@ RENDER:Connect(function()
                 h = current:FindFirstChildOfClass("Humanoid")
                 if h then humCache[current] = h end
             end
-            if h and h.Health > 0 and current ~= currentChar then
+            -- ❌ BỎ: current ~= currentChar
+            if h and h.Health > 0 then
                 if BURST1 then
                     SEND_MB(VIM, mx, my, curMouse, true, GAME, 0)
                     SEND_MB(VIM, mx, my, curMouse, false, GAME, 0)
@@ -125,7 +114,6 @@ RENDER:Connect(function()
     end
 end)
 
--- HOTKEYS — chỉ Z và X
 UIS.InputBegan:Connect(function(input, gp)
     if gp then return end
     local k = input.KeyCode
@@ -138,5 +126,5 @@ UIS.InputBegan:Connect(function(input, gp)
     end
 end)
 
-print("[AutoClick] v8 — ABSOLUTE MAX SPEED (OPTIMIZED)")
+print("[AutoClick] v9 — exclude-based, no self-check")
 print("[AutoClick] Z = ON/OFF | X = Đổi chuột")
