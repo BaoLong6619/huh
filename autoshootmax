@@ -1,6 +1,6 @@
 task.wait(3)
 -- ═══════════════════════════════════════════════════════
---  AUTO-CLICKER v7 — ABSOLUTE MAX SPEED
+--  AUTO-CLICKER v8 — ABSOLUTE MAX SPEED (OPTIMIZED)
 --  Z = ON/OFF  |  X = Đổi chuột
 -- ═══════════════════════════════════════════════════════
 
@@ -37,6 +37,7 @@ local RAYCAST   = WS.Raycast
 local GET_MOUSE = UIS.GetMouseLocation
 local SEND_MB   = VIM.SendMouseButtonEvent
 local RENDER    = Run.RenderStepped
+local VIEWPORT_RAY = Camera and Camera.ViewportPointToRay   -- cache method
 
 -- Weak-table Humanoid cache
 local humCache = setmetatable({}, { __mode = "k" })
@@ -44,6 +45,7 @@ local humCache = setmetatable({}, { __mode = "k" })
 -- Camera update qua signal
 WS:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
     Camera = WS.CurrentCamera
+    VIEWPORT_RAY = Camera and Camera.ViewportPointToRay
 end)
 
 -- ✅ Character signal — KHÔNG đọc LP.Character mỗi frame
@@ -63,12 +65,12 @@ local BURST  = CLICK_BURST
 
 -- 🔥 HOT PATH — chạy MỖI FRAME
 RENDER:Connect(function()
-    if not enabled then return end
+    if not enabled or not Camera then return end
 
     local mp = GET_MOUSE(UIS)
     local mx, my = mp.X, mp.Y
 
-    local ray = Camera:ViewportPointToRay(mx, my)
+    local ray = VIEWPORT_RAY(Camera, mx, my)
     local result = RAYCAST(WS, ray.Origin, ray.Direction * RAY_DISTANCE, rayParams)
     if not result then return end
 
@@ -95,9 +97,9 @@ RENDER:Connect(function()
         return
     end
 
-    -- SLOW PATH: walk parent chain
-    local current = model
-    local depth = 0
+    -- SLOW PATH: walk parent chain — bắt đầu từ model.Parent (bỏ check trùng)
+    local current = model.Parent
+    local depth = 1
     while current and current ~= WS and depth < 8 do
         if current:IsA("Model") then
             local h = humCache[current]
@@ -136,5 +138,5 @@ UIS.InputBegan:Connect(function(input, gp)
     end
 end)
 
-print("[AutoClick] v7 — ABSOLUTE MAX SPEED")
+print("[AutoClick] v8 — ABSOLUTE MAX SPEED (OPTIMIZED)")
 print("[AutoClick] Z = ON/OFF | X = Đổi chuột")
