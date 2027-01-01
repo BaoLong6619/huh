@@ -1,0 +1,140 @@
+task.wait(3)
+-- ═══════════════════════════════════════════════════════
+--  AUTO-CLICKER v7 — ABSOLUTE MAX SPEED
+--  Z = ON/OFF  |  X = Đổi chuột
+-- ═══════════════════════════════════════════════════════
+
+local Players = game:GetService("Players")
+local UIS     = game:GetService("UserInputService")
+local Run     = game:GetService("RunService")
+local WS      = game:GetService("Workspace")
+local VIM     = game:GetService("VirtualInputManager")
+
+local LP     = Players.LocalPlayer
+local Camera = WS.CurrentCamera
+local GAME   = game
+
+-- CONFIG
+local RAY_DISTANCE = 2500
+local CLICK_BURST  = 1
+
+-- STATE
+local enabled   = false
+local curMouse  = 0
+local mouseNames = { "TRÁI", "PHẢI", "GIỮA" }
+local currentChar = LP.Character
+
+-- PRE-ALLOCATED
+local rayParams = RaycastParams.new()
+rayParams.FilterType  = Enum.RaycastFilterType.Exclude
+rayParams.IgnoreWater = true
+local excludeList = {}
+if currentChar then excludeList[1] = currentChar end
+rayParams.FilterDescendantsInstances = excludeList
+
+-- LOCALIZE
+local RAYCAST   = WS.Raycast
+local GET_MOUSE = UIS.GetMouseLocation
+local SEND_MB   = VIM.SendMouseButtonEvent
+local RENDER    = Run.RenderStepped
+
+-- Weak-table Humanoid cache
+local humCache = setmetatable({}, { __mode = "k" })
+
+-- Camera update qua signal
+WS:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    Camera = WS.CurrentCamera
+end)
+
+-- ✅ Character signal — KHÔNG đọc LP.Character mỗi frame
+local function updateChar(c)
+    currentChar = c
+    if c then
+        excludeList[1] = c
+        rayParams.FilterDescendantsInstances = excludeList
+    end
+end
+LP.CharacterAdded:Connect(updateChar)
+LP.CharacterRemoving:Connect(function() updateChar(nil) end)
+
+-- ✅ Pre-branch burst — không check per-click
+local BURST1 = (CLICK_BURST == 1)
+local BURST  = CLICK_BURST
+
+-- 🔥 HOT PATH — chạy MỖI FRAME
+RENDER:Connect(function()
+    if not enabled then return end
+
+    local mp = GET_MOUSE(UIS)
+    local mx, my = mp.X, mp.Y
+
+    local ray = Camera:ViewportPointToRay(mx, my)
+    local result = RAYCAST(WS, ray.Origin, ray.Direction * RAY_DISTANCE, rayParams)
+    if not result then return end
+
+    local model = result.Instance.Parent
+    if not model then return end
+
+    -- FAST PATH: humanoid cache hit
+    local hum = humCache[model]
+    if not hum then
+        hum = model:FindFirstChildOfClass("Humanoid")
+        if hum then humCache[model] = hum end
+    end
+
+    if hum and hum.Health > 0 and model ~= currentChar then
+        if BURST1 then
+            SEND_MB(VIM, mx, my, curMouse, true, GAME, 0)
+            SEND_MB(VIM, mx, my, curMouse, false, GAME, 0)
+        else
+            for _ = 1, BURST do
+                SEND_MB(VIM, mx, my, curMouse, true, GAME, 0)
+                SEND_MB(VIM, mx, my, curMouse, false, GAME, 0)
+            end
+        end
+        return
+    end
+
+    -- SLOW PATH: walk parent chain
+    local current = model
+    local depth = 0
+    while current and current ~= WS and depth < 8 do
+        if current:IsA("Model") then
+            local h = humCache[current]
+            if not h then
+                h = current:FindFirstChildOfClass("Humanoid")
+                if h then humCache[current] = h end
+            end
+            if h and h.Health > 0 and current ~= currentChar then
+                if BURST1 then
+                    SEND_MB(VIM, mx, my, curMouse, true, GAME, 0)
+                    SEND_MB(VIM, mx, my, curMouse, false, GAME, 0)
+                else
+                    for _ = 1, BURST do
+                        SEND_MB(VIM, mx, my, curMouse, true, GAME, 0)
+                        SEND_MB(VIM, mx, my, curMouse, false, GAME, 0)
+                    end
+                end
+                return
+            end
+        end
+        current = current.Parent
+        depth = depth + 1
+    end
+end)
+
+-- HOTKEYS — chỉ Z và X
+UIS.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    local k = input.KeyCode
+    if k == Enum.KeyCode.Z then
+        enabled = not enabled
+        print("[AutoClick] " .. (enabled and "🔥 ON" or "⛔ OFF"))
+    elseif k == Enum.KeyCode.X then
+        curMouse = (curMouse + 1) % 3
+        print("[AutoClick] Chuột: " .. mouseNames[curMouse + 1])
+    end
+end)
+
+print("[AutoClick] v7 — ABSOLUTE MAX SPEED")
+print("[AutoClick] Z = ON/OFF | X = Đổi chuột")
