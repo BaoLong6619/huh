@@ -1,0 +1,212 @@
+--[[
+	WARNING: Heads up! This script has not been verified by ScriptBlox. Use at your own risk!
+]]
+-- join discord server for free deobfuscation
+
+if _G.a then
+	for _, conn in pairs(_G.a) do
+		conn:Disconnect()
+	end
+	_G.a = nil
+end
+
+local UIS = game:GetService("UserInputService")
+local player = game.Players.LocalPlayer
+local character, humanoid, rootPart
+local parts = {}
+local invisible = false
+local connections = {}
+
+-- Giá trị mặc định cho H (có thể đổi tùy ý)
+_G.HeadSize = _G.HeadSize or 1
+
+local function refreshCharacter()
+	character = player.Character or player.CharacterAdded:Wait()
+	humanoid = character:WaitForChild("Humanoid")
+	rootPart = character:WaitForChild("HumanoidRootPart")
+	parts = {}
+	for _, desc in pairs(character:GetDescendants()) do
+		if desc:IsA("BasePart") and desc.Transparency == 0 then
+			table.insert(parts, desc)
+		end
+	end
+end
+
+local function setInvisible(state)
+	invisible = state
+	for _, part in pairs(parts) do
+		part.Transparency = invisible and 0.5 or 0
+	end
+end
+
+-- GUI nhỏ thông báo trạng thái + TextBox cho H
+local function createStatusGui()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "InvisibleStatus"
+	gui.ResetOnSpawn = false
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0, 160, 0, 36)
+	frame.Position = UDim2.new(0.5, -80, 0.1, 0)
+	frame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+	frame.BackgroundTransparency = 0.2
+	frame.BorderSizePixel = 0
+	frame.Parent = gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = frame
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 1, 0)
+	label.BackgroundTransparency = 1
+	label.Text = "Invisible: OFF  [T]"
+	label.TextColor3 = Color3.fromRGB(255, 80, 80)
+	label.TextScaled = true
+	label.Font = Enum.Font.GothamBold
+	label.Parent = frame
+
+	-- GUI nhập giá trị H
+	local inputFrame = Instance.new("Frame")
+	inputFrame.Name = "InputFrame"
+	inputFrame.Size = UDim2.new(0, 160, 0, 36)
+	inputFrame.Position = UDim2.new(0.5, -80, 0.1, 44)
+	inputFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
+	inputFrame.BackgroundTransparency = 0.2
+	inputFrame.BorderSizePixel = 0
+	inputFrame.Visible = false
+	inputFrame.Parent = gui
+
+	local inputCorner = Instance.new("UICorner")
+	inputCorner.CornerRadius = UDim.new(0, 8)
+	inputCorner.Parent = inputFrame
+
+	local box = Instance.new("TextBox")
+	box.Name = "ValueBox"
+	box.Size = UDim2.new(1, -12, 1, -8)
+	box.Position = UDim2.new(0, 6, 0, 4)
+	box.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+	box.BackgroundTransparency = 0.2
+	box.BorderSizePixel = 0
+	box.Text = tostring(_G.HeadSize)
+	box.TextColor3 = Color3.fromRGB(255, 255, 255)
+	box.TextScaled = true
+	box.Font = Enum.Font.GothamBold
+	box.ClearTextOnFocus = false
+	box.Parent = inputFrame
+
+	local boxCorner = Instance.new("UICorner")
+	boxCorner.CornerRadius = UDim.new(0, 6)
+	boxCorner.Parent = box
+
+	return label, inputFrame, box
+end
+
+local statusLabel, inputFrame, inputBox = createStatusGui()
+
+local function updateStatus()
+	if statusLabel and statusLabel.Parent then
+		if invisible then
+			statusLabel.Text = "Invisible: ON  [T]"
+			statusLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
+		else
+			statusLabel.Text = "Invisible: OFF  [T]"
+			statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
+		end
+	end
+end
+
+refreshCharacter()
+
+-- Phím T để bật/tắt tàng hình
+table.insert(connections, player:GetMouse().KeyDown:Connect(function(key)
+	if key == "t" or key == "T" then
+		setInvisible(not invisible)
+		updateStatus()
+	end
+end))
+
+-- Hiệu ứng tàng hình
+table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
+	if invisible and rootPart and humanoid then
+		local originalCFrame = rootPart.CFrame
+		local originalOffset = humanoid.CameraOffset
+		local below = originalCFrame * CFrame.new(0, -200000, 0)
+		rootPart.CFrame = below
+		humanoid.CameraOffset = below:ToObjectSpace(CFrame.new(originalCFrame.Position)).Position
+		game:GetService("RunService").RenderStepped:Wait()
+		rootPart.CFrame = originalCFrame
+		humanoid.CameraOffset = originalOffset
+	end
+end))
+
+player.CharacterAdded:Connect(function()
+	setInvisible(false)
+	refreshCharacter()
+	updateStatus()
+end)
+
+--------------------------------------------------
+-- 🔥 LOGIC PHÍM H (CHỈNH NHANH GIÁ TRỊ)
+--------------------------------------------------
+local enteringValue = false
+
+-- Bước 1: Bắt phím H để bắt đầu nhập
+table.insert(connections, UIS.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+
+	if input.KeyCode == Enum.KeyCode.H then
+		inputFrame.Visible = true
+		enteringValue = true
+
+		task.delay(0.11, function()
+			if not inputFrame or not inputFrame.Parent then return end
+			inputBox:CaptureFocus()
+			inputBox.Text = ""
+			inputBox.CursorPosition = 1
+		end)
+	end
+end))
+
+-- Bước 2: Khi đang nhập, lắng nghe phím
+table.insert(connections, UIS.InputBegan:Connect(function(input, gameProcessed)
+	if not enteringValue then return end
+	if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+
+	local key = input.KeyCode
+
+	-- Kiểm tra phím số (KeyCode Zero -> Nine)
+	local isNumberKey = false
+	if key.Value >= Enum.KeyCode.Zero.Value and key.Value <= Enum.KeyCode.Nine.Value then
+		isNumberKey = true
+	end
+
+	-- Phím số => để TextBox xử lý bình thường
+	if isNumberKey then
+		return
+	end
+
+	-- Phím KHÔNG phải số => SET giá trị + ẨN GUI
+	local currentText = inputBox.Text
+	if currentText ~= "" then
+		local numVal = tonumber(currentText)
+		if numVal then
+			_G.HeadSize = numVal      -- 🔥 SET giá trị tại đây
+			inputBox.Text = tostring(numVal)
+		else
+			inputBox.Text = tostring(_G.HeadSize)
+		end
+	else
+		inputBox.Text = tostring(_G.HeadSize)
+	end
+
+	inputFrame.Visible = false
+	enteringValue = false
+
+	pcall(function()
+		inputBox:ReleaseFocus()
+	end)
+end))
+
+_G.a = connections
