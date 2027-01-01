@@ -1,0 +1,81 @@
+-- Anti Lay / Anti Sit (Upgraded)
+-- Tự đứng dậy mỗi 0.2s | Nhấn P để bật/tắt
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+
+-- ===== CẤU HÌNH =====
+local ENABLED = true
+local CHECK_INTERVAL = 0.2
+-- ====================
+
+local connections = {}
+
+-- Hàm dọn dẹp connection cũ của character trước đó
+local function cleanup()
+    for _, conn in ipairs(connections) do
+        if typeof(conn) == "RBXScriptConnection" then
+            conn:Disconnect()
+        end
+    end
+    table.clear(connections)
+end
+
+local function setup(character)
+    local humanoid = character:WaitForChild("Humanoid")
+
+    -- Lưu các connection để dọn dẹp khi character đổi
+    local diedConn = humanoid.Died:Connect(function()
+        cleanup()
+    end)
+    table.insert(connections, diedConn)
+
+    while character.Parent and humanoid.Parent do
+        task.wait(CHECK_INTERVAL)
+
+        if not ENABLED then continue end
+
+        -- 1) Nếu đang ngồi -> đứng dậy
+        if humanoid.Sit then
+            humanoid.Sit = false
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+            continue
+        end
+
+        -- 2) Nếu bị nằm / ragdoll / physics -> đứng lên
+        local state = humanoid:GetState()
+        if state == Enum.HumanoidStateType.FallingDown
+            or state == Enum.HumanoidStateType.Ragdoll
+            or state == Enum.HumanoidStateType.Physics
+            or state == Enum.HumanoidStateType.PlatformStanding then
+
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+
+        -- 3) Đảm bảo trạng thái đứng (phòng khi bị ép ngồi liên tục)
+        if humanoid.Health > 0 and state ~= Enum.HumanoidStateType.GettingUp then
+            humanoid.PlatformStand = false
+        end
+    end
+end
+
+-- Xử lý character hiện tại + character mới
+local function onCharacter(char)
+    cleanup()
+    task.spawn(setup, char)
+end
+
+if player.Character then
+    onCharacter(player.Character)
+end
+player.CharacterAdded:Connect(onCharacter)
+
+-- ===== BẬT/TẮT BẰNG PHÍM P =====
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode == Enum.KeyCode.P then
+        ENABLED = not ENABLED
+        print(("[Anti Lay/Sit] %s"):format(ENABLED and "BẬT" or "TẮT"))
+    end
+end)
