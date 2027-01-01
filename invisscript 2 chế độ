@@ -20,10 +20,10 @@ local connections = {}
 -- Giá trị mặc định cho H (có thể đổi tùy ý)
 _G.HeadSize = _G.HeadSize or 1
 
--- 🔥 Trạng thái: nil = OFF | "F" = mode F (-5000) | "G" = mode G (-500000)
+-- 🔥 Trạng thái: nil = OFF | "E" = mode E (-500) | "G" = mode G (-5000000)
 local mode = nil
-local OFFSET_F = -5000
-local OFFSET_G = -500000
+local OFFSET_E = -500
+local OFFSET_G = -5000000
 
 local function refreshCharacter()
 	character = player.Character or player.CharacterAdded:Wait()
@@ -65,7 +65,7 @@ local function createStatusGui()
 	local label = Instance.new("TextLabel")
 	label.Size = UDim2.new(1, 0, 1, 0)
 	label.BackgroundTransparency = 1
-	label.Text = "Invisible: OFF  [F/G]"
+	label.Text = "Invisible: OFF  [E/G]"
 	label.TextColor3 = Color3.fromRGB(255, 80, 80)
 	label.TextScaled = true
 	label.Font = Enum.Font.GothamBold
@@ -112,14 +112,14 @@ local statusLabel, inputFrame, inputBox = createStatusGui()
 local function updateStatus()
 	if not (statusLabel and statusLabel.Parent) then return end
 
-	if mode == "F" then
-		statusLabel.Text = "Invisible: ON [F]  -5000"
+	if mode == "E" then
+		statusLabel.Text = "Invisible: ON [E]  -500"
 		statusLabel.TextColor3 = Color3.fromRGB(80, 255, 120)
 	elseif mode == "G" then
-		statusLabel.Text = "Invisible: ON [G]  -500000"
+		statusLabel.Text = "Invisible: ON [G]  -5000000"
 		statusLabel.TextColor3 = Color3.fromRGB(80, 200, 255)
 	else
-		statusLabel.Text = "Invisible: OFF  [F/G]"
+		statusLabel.Text = "Invisible: OFF  [E/G]"
 		statusLabel.TextColor3 = Color3.fromRGB(255, 80, 80)
 	end
 end
@@ -142,10 +142,10 @@ local function toggleMode(newMode)
 	updateStatus()
 end
 
--- F = mode F (-5000) | G = mode G (-500000)
+-- E = mode E (-500) | G = mode G (-5000000)
 table.insert(connections, player:GetMouse().KeyDown:Connect(function(key)
-	if key == "f" or key == "F" then
-		toggleMode("F")
+	if key == "e" or key == "E" then
+		toggleMode("E")
 	elseif key == "g" or key == "G" then
 		toggleMode("G")
 	end
@@ -154,7 +154,7 @@ end))
 -- Hiệu ứng tàng hình (chỉ chạy khi có mode active)
 table.insert(connections, RunService.Heartbeat:Connect(function()
 	if mode and rootPart and humanoid then
-		local offset = (mode == "F") and OFFSET_F or OFFSET_G
+		local offset = (mode == "E") and OFFSET_E or OFFSET_G
 		local originalCFrame = rootPart.CFrame
 		local originalOffset = humanoid.CameraOffset
 		local below = originalCFrame * CFrame.new(0, offset, 0)
