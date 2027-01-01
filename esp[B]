@@ -1,0 +1,207 @@
+task.wait(3)
+--[[
+    ESP ONLY - LONG BÉO V7.4 (MOD)
+    - [B] BẬT/TẮT ESP
+    - Không blacklist
+]]
+
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ContextActionService = game:GetService("ContextActionService")
+
+local localPlayer = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+local PLAYER_FILL = Color3.fromRGB(255, 0, 0)
+local PLAYER_OUTLINE = Color3.fromRGB(255, 255, 255)
+local BOT_FILL = Color3.fromRGB(255, 220, 0)
+local BOT_OUTLINE = Color3.fromRGB(255, 180, 0)
+local FILL_TRANSPARENCY = 0.5
+local OUTLINE_TRANSPARENCY = 0
+
+local Config = {
+    ESPRange        = 500,
+    ESPUpdateRate   = 0.35,
+    BotScanRate     = 1.5,
+}
+
+local espenabled = false
+
+--============================================================
+-- BOT DETECTION
+--============================================================
+local function isBotModel(model)
+    if not model or not model.Parent then return false end
+    if not model:IsA("Model") then return false end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    if Players:GetPlayerFromCharacter(model) then return false end
+    return true
+end
+
+local botCache = {}
+local lastBotScan = 0
+
+local function scanBots()
+    local bots = {}
+    local seen = {}
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("Humanoid") and obj.Parent then
+            local model = obj.Parent
+            if not seen[model] and isBotModel(model) then
+                if obj.Health > 0 then
+                    seen[model] = true
+                    table.insert(bots, model)
+                end
+            end
+        end
+    end
+    return bots
+end
+
+local function getBots()
+    local now = tick()
+    if now - lastBotScan >= Config.BotScanRate then
+        lastBotScan = now
+        botCache = scanBots()
+    end
+    return botCache
+end
+
+--============================================================
+-- ESP
+--============================================================
+local activeHighlights = {}
+local espVisible = {}
+
+local function createHighlight(model, isBot)
+    local tag = isBot and "BotHighlight" or "PlayerHighlight"
+    local existing = model:FindFirstChild(tag)
+    if existing then return existing end
+    local hl = Instance.new("Highlight")
+    hl.Name = tag
+    hl.FillColor = isBot and BOT_FILL or PLAYER_FILL
+    hl.OutlineColor = isBot and BOT_OUTLINE or PLAYER_OUTLINE
+    hl.FillTransparency = FILL_TRANSPARENCY
+    hl.OutlineTransparency = OUTLINE_TRANSPARENCY
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = model
+    hl.Parent = model
+    return hl
+end
+
+local function hideHighlightFor(model)
+    local hl = activeHighlights[model]
+    if hl and hl.Parent then
+        hl.Enabled = false
+    else
+        for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
+            local h = model:FindFirstChild(tag)
+            if h then h.Enabled = false end
+        end
+    end
+end
+
+local function removeHighlightFor(model)
+    for _, tag in ipairs({"PlayerHighlight", "BotHighlight"}) do
+        local h = model:FindFirstChild(tag)
+        if h then h:Destroy() end
+    end
+    activeHighlights[model] = nil
+end
+
+local function clearAllHighlights()
+    for model, _ in pairs(activeHighlights) do
+        if model and model.Parent then removeHighlightFor(model) end
+    end
+    activeHighlights = {}
+    espVisible = {}
+end
+
+local function updateESP()
+    if not espenabled then
+        if next(activeHighlights) ~= nil then clearAllHighlights() end
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local origin = cam.CFrame.Position
+    local range = Config.ESPRange
+    local visible = {}
+
+    for _, v in ipairs(Players:GetPlayers()) do
+        if v ~= localPlayer and v.Character then
+            local root = v.Character:FindFirstChild("HumanoidRootPart")
+            local hum = v.Character:FindFirstChildOfClass("Humanoid")
+            if root and hum and hum.Health > 0 then
+                if (root.Position - origin).Magnitude <= range then
+                    visible[v.Character] = false
+                end
+            end
+        end
+    end
+    for _, model in ipairs(getBots()) do
+        local root = model:FindFirstChild("HumanoidRootPart")
+        if root then
+            if (root.Position - origin).Magnitude <= range then
+                visible[model] = true
+            end
+        end
+    end
+
+    for model, hl in pairs(activeHighlights) do
+        if not visible[model] or not model.Parent then
+            hideHighlightFor(model)
+            espVisible[model] = nil
+        end
+    end
+
+    for model, isBot in pairs(visible) do
+        local hl = activeHighlights[model]
+        if hl and hl.Parent then
+            if not hl.Enabled then hl.Enabled = true end
+            espVisible[model] = true
+        else
+            local tag = isBot and "BotHighlight" or "PlayerHighlight"
+            local existing = model:FindFirstChild(tag)
+            if existing then
+                existing.Enabled = true
+                activeHighlights[model] = existing
+            else
+                activeHighlights[model] = createHighlight(model, isBot)
+            end
+            espVisible[model] = true
+        end
+    end
+end
+
+local espAccum = 0
+RunService.Heartbeat:Connect(function(dt)
+    espAccum += dt
+    if espAccum < Config.ESPUpdateRate then return end
+    espAccum = 0
+    updateESP()
+end)
+
+--============================================================
+-- PHÍM B: BẬT/TẮT ESP
+--============================================================
+local HIGH_PRIORITY = 2147483647
+
+local function handleEspKey(actionName, inputState, inputObject)
+    if inputState == Enum.UserInputState.Begin then
+        espenabled = not espenabled
+        if not espenabled then clearAllHighlights() end
+        updateESP()
+    end
+    return Enum.ContextActionResult.Pass
+end
+
+ContextActionService:BindActionAtPriority(
+    "ESPKey_B", handleEspKey, false, HIGH_PRIORITY, Enum.KeyCode.B)
+
+print("═══════════════════════════════════════════════")
+print("  ESP ONLY - LONG BÉO V7.4 (MOD)")
+print("  [B] BẬT/TẮT ĐỊNH VỊ (ESP)")
+print("═══════════════════════════════════════════════")
