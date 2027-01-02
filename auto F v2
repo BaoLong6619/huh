@@ -13,16 +13,16 @@ local UserInputService = game:GetService("UserInputService")
 local LOCAL_PLAYER = Players.LocalPlayer
 
 -- ========== CẤU HÌNH ==========
-local SHORT_ANIM_LEN   = 0.6
-local LONG_ANIM_LEN    = 1.0
-local TAP_HOLD         = 0.25
-local SHORT_RADIUS     = 8
-local MEDIUM_RADIUS    = 11
-local LONG_RADIUS      = 18
+local SHORT_ANIM_LEN   = 1.0  --khoảng cách ngắn
+local LONG_ANIM_LEN    = 1.5 -- khoảng cách dài
+local TAP_HOLD         = 0.25 -- anim NGẮN: chỉ ấn F 0.25s rồi nhả
+local SHORT_RADIUS     = 8  -- anim NGẮN: chỉ check trong 8 stud
+local MEDIUM_RADIUS    = 11  -- anim TRUNG BÌNH: check 11 stud
+local LONG_RADIUS      = 18  -- anim DÀI: check xa 18 stud
 
-local HOLD_SHORT       = 0.30
-local HOLD_MEDIUM      = 0.50
-local HOLD_LONG        = 1.00
+local HOLD_SHORT       = 0.25 --thời gian giữ
+local HOLD_MEDIUM      = 0.50  --cx vậy
+local HOLD_LONG        = 1.00 -- cx vậy
 
 local GRACE_PERIOD     = 0.06
 local SILENCE_RELEASE  = 0.12
