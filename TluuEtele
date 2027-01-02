@@ -1,0 +1,31 @@
+local player = game.Players.LocalPlayer
+local uis = game:GetService("UserInputService")
+local savedPosition = nil
+local lastPositionBeforeTeleport = nil
+
+uis.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if input.KeyCode == Enum.KeyCode.T then
+        local character = player.Character
+        if character and character:FindFirstChild("HumanoidRootPart") then
+            savedPosition = character.HumanoidRootPart.CFrame
+        end
+    elseif input.KeyCode == Enum.KeyCode.E then
+        local character = player.Character
+        if character and character:FindFirstChild("HumanoidRootPart") then
+            if not lastPositionBeforeTeleport then
+                -- Lần đầu ấn E: tele đến vị trí đã lưu (T)
+                if savedPosition then
+                    lastPositionBeforeTeleport = character.HumanoidRootPart.CFrame
+                    character.HumanoidRootPart.CFrame = savedPosition
+                end
+            else
+                -- Lần sau ấn E: quay về vị trí cũ, rồi đổi chỗ để lần sau tele lại
+                local temp = character.HumanoidRootPart.CFrame
+                character.HumanoidRootPart.CFrame = lastPositionBeforeTeleport
+                lastPositionBeforeTeleport = temp
+            end
+        end
+    end
+end)
