@@ -1,47 +1,56 @@
---[[
-    AnimToggle v6.3 — DEBUG + FIX
-    - Print mọi bước để biết lỗi ở đâu
-    - Fix inRange: không cache bone, check trực tiếp
-    - Fallback: nếu không có Animator → hook Humanoid.AnimationPlayed?
-]]
-
-local Players             = game:GetService("Players")
-local RunService          = game:GetService("RunService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
-local UserInputService    = game:GetService("UserInputService")
+local UserInputService = game:GetService("UserInputService")
 
 local LOCAL_PLAYER = Players.LocalPlayer
 
-local CFG = {
-    R_CHECK       = 8,
-    HOLD_TIME     = 0.35,
-    HOLD_MAX      = 1.0,
-    RESEND_MIN    = 0.05,
-    RESEND_MAX    = 0.10,
-    MAX_HOLD_PAUSE= 0.08,
-    TOGGLE_KEY    = Enum.KeyCode.T,
-    START_ENABLED = true,
-    DEBUG         = true,
-}
+-- ========== CẤU HÌNH ==========
+local RADIUS_DASH      = 8
+local RADIUS_PREDICT   = 6
+local PREDICT_SPEED    = 6
 
+local HOLD_SHORT       = 0.30
+local HOLD_MEDIUM      = 0.45
+local HOLD_LONG        = 0.70
+
+local GRACE_PERIOD     = 0.06
+local SILENCE_RELEASE  = 0.12
+
+local RESEND_MIN       = 0.05
+local RESEND_MAX       = 0.10
+local HOLD_JITTER      = 0.15
+local MAX_HOLD_TIME    = 2.5
+local MAX_HOLD_PAUSE   = 0.10
+local KEEPALIVE        = 0.06
+
+local VERTICAL_BOOST   = 1.5
+local FAR_ANIM_LEN     = 1.0
+
+local TOGGLE_KEY       = Enum.KeyCode.T
+local START_ENABLED    = true
+local SCAN_INTERVAL    = 0.03
+-- ==============================
+
+-- Bạn bè / team — không auto-parry họ
 local IGNORE_IDS = {
-    ["7815618175"] = true,
-    ["7807831448"] = true,
-    ["14516273501"]= true,
-    ["125750702"]  = true,
-    ["180436148"]  = true,
+    ["7815618175"] = true,   -- PlayerA (team)
+    ["7807831448"] = true,   -- PlayerB
+    ["14516273501"] = true,  -- PlayerC
+    ["125750702"]  = true,   -- PlayerD
+    ["180436148"]  = true,   -- PlayerE
 }
 
-local BONE_NAMES = {
-    "Head","LeftHand","RightHand","LeftFoot","RightFoot",
-    "LeftLowerArm","RightLowerArm","LeftUpperArm","RightUpperArm",
+local ATTACK_PRIORITIES = {
+    [Enum.AnimationPriority.Action] = true,
+    [Enum.AnimationPriority.Action2] = true,
+    [Enum.AnimationPriority.Action3] = true,
+    [Enum.AnimationPriority.Action4] = true,
 }
 
-local rng = Random.new()
-local function randRange(a,b) return a + rng:NextNumber()*(b-a) end
 local function extractId(s) return type(s)=="string" and s:match("(%d+)%s*$") or "" end
-local function now() return os.clock() end
 
+-- Guard VIM
 local VIM_AVAILABLE = pcall(function()
     VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F, false, game)
 end)
@@ -53,17 +62,34 @@ local function sendKey(down)
     end)
 end
 
-print("[1] VIM =", VIM_AVAILABLE)
+if not VIM_AVAILABLE then
+    warn("[AnimToggle] VirtualInputManager bị chặn — script vô dụng.")
+end
+
+local rng = Random.new()
+local function randRange(a,b) return a + rng:NextNumber()*(b-a) end
+local function jitter(b) return b*(1+randRange(-HOLD_JITTER,HOLD_JITTER)) end
+
+local function getHoldTime(len)
+    local base
+    if len < 0.5 then base = HOLD_SHORT
+    elseif len < 1.5 then base = HOLD_MEDIUM
+    else base = math.min(HOLD_LONG, len*0.7) end
+    return jitter(base)
+end
 
 local isHoldingF, holdStart, lastPause = false, 0, 0
 local lastResend, currentResend = 0, 0.08
-local ENABLED = CFG.START_ENABLED and VIM_AVAILABLE
-local lastHoldUntil = 0
+local ENABLED = START_ENABLED and VIM_AVAILABLE
+local holdUntilGlobal = 0
+local lastAnimT = 0
+local lastScan = 0
 local lastToggle = 0
 
+local predicted = {}
 local charConns = {}
 
--- UI
+-- ========== UI ==========
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AnimToggle"
 screenGui.ResetOnSpawn = false
@@ -84,91 +110,49 @@ local function updateUI()
 end
 updateUI()
 
-local function holdF(t)
-    if lastPause > 0 then
-        if t < lastPause then return end
+-- ========== HOLD / RELEASE ==========
+local function holdF(now)
+    -- Check pause TRƯỚC KHI set isHoldingF
+    if lastPause > 0 and now < lastPause then
+        return
+    end
+    if lastPause > 0 and now >= lastPause then
         lastPause = 0
-        holdStart = 0
     end
 
     if not isHoldingF then
-        isHoldingF = true
-        holdStart = t
-        sendKey(true)
-        lastResend = t
-        currentResend = randRange(CFG.RESEND_MIN, CFG.RESEND_MAX)
-        if CFG.DEBUG then print("[HOLD] start") end
+        isHoldingF = true; holdStart = now
+        sendKey(true); lastResend = now
+        currentResend = randRange(RESEND_MIN, RESEND_MAX)
         return
     end
 
-    if t - holdStart > CFG.HOLD_MAX then
+    if now - holdStart > MAX_HOLD_TIME then
         sendKey(false)
-        lastPause = t + CFG.MAX_HOLD_PAUSE
+        lastPause = now + MAX_HOLD_PAUSE
         isHoldingF = false
         return
     end
 
-    if t - lastResend >= currentResend then
-        sendKey(true)
-        lastResend = t
-        currentResend = randRange(CFG.RESEND_MIN, CFG.RESEND_MAX)
+    if now - lastResend >= currentResend then
+        sendKey(true); lastResend = now
+        currentResend = randRange(RESEND_MIN, RESEND_MAX)
     end
 end
 
 local function releaseF()
-    if isHoldingF then
-        isHoldingF = false
-        sendKey(false)
-        if CFG.DEBUG then print("[HOLD] release") end
-    end
+    if isHoldingF then isHoldingF = false; sendKey(false) end
     lastPause = 0
-    holdStart = 0
 end
 
--- FIX: không cache bone
-local function inRange(char, myPos)
-    for _, n in ipairs(BONE_NAMES) do
-        local b = char:FindFirstChild(n)
-        if b then
-            if (b.Position - myPos).Magnitude <= CFG.R_CHECK then
-                return true
-            end
-        end
+local function keepAlive(now)
+    if isHoldingF and now - lastResend >= KEEPALIVE then
+        sendKey(true); lastResend = now
     end
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if root then
-        if (root.Position - myPos).Magnitude <= CFG.R_CHECK then
-            return true
-        end
-    end
-    return false
 end
 
-local function triggerHold(char, source)
-    if not ENABLED then return end
-    if not char or not char.Parent then return end
-
-    local myChar = LOCAL_PLAYER.Character
-    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-    if not myRoot then return end
-
-    local myHum = myChar:FindFirstChildOfClass("Humanoid")
-    local theirHum = char:FindFirstChildOfClass("Humanoid")
-    if not myHum or myHum.Health <= 0 then return end
-    if not theirHum or theirHum.Health <= 0 then return end
-
-    if not inRange(char, myRoot.Position) then
-        if CFG.DEBUG then print("[SKIP]", source, char.Name, "out of range") end
-        return
-    end
-
-    local t = now()
-    lastHoldUntil = math.max(lastHoldUntil, t + CFG.HOLD_TIME)
-    holdF(t)
-    if CFG.DEBUG then print("[TRIGGER]", source, char.Name) end
-end
-
-local function onAnimPlay(track, char)
+-- ========== ANIM PLAY HOOK ==========
+local function onAnimPlay(track, char, now)
     if not ENABLED then return end
     if not char or not char.Parent then return end
 
@@ -176,93 +160,66 @@ local function onAnimPlay(track, char)
     if not anim or not anim.AnimationId then return end
     if IGNORE_IDS[extractId(anim.AnimationId)] then return end
 
-    local player = Players:GetPlayerFromCharacter(char)
-    if not player or player == LOCAL_PLAYER then return end
+    local myChar = LOCAL_PLAYER.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local theirRoot = char:FindFirstChild("HumanoidRootPart")
+    if not myRoot or not theirRoot then return end
 
-    if CFG.DEBUG then print("[ANIM]", char.Name, anim.AnimationId) end
-    triggerHold(char, "anim")
-end
+    local myHum = myChar:FindFirstChildOfClass("Humanoid")
+    local theirHum = char:FindFirstChildOfClass("Humanoid")
+    if not myHum or myHum.Health <= 0 then return end
+    if not theirHum or theirHum.Health <= 0 then return end
 
-local function onToolActivated(tool, char)
-    if not ENABLED then return end
-    if not char or not char.Parent then return end
+    local rel = theirRoot.Position - myRoot.Position
+    local distSq = rel.X*rel.X + rel.Y*rel.Y + rel.Z*rel.Z
+    local isAbove = rel.Y > 3
+    local mult = isAbove and VERTICAL_BOOST or 1
+    if distSq > (RADIUS_DASH * mult)^2 then return end
 
-    local player = Players:GetPlayerFromCharacter(char)
-    if not player or player == LOCAL_PLAYER then return end
-
-    if CFG.DEBUG then print("[TOOL]", char.Name, tool.Name) end
-    triggerHold(char, "tool")
-end
-
-local function onStateChanged(hum, old, new, char)
-    if not ENABLED then return end
-    if not char or not char.Parent then return end
-
-    if new ~= Enum.HumanoidStateType.Jumping
-       and new ~= Enum.HumanoidStateType.Freefall
-       and new ~= Enum.HumanoidStateType.Landed then
-        return
+    local len = track.Length or 0
+    local MAX_FUTURE = now + MAX_HOLD_TIME
+    local function setHold(t)
+        if t > MAX_FUTURE then t = MAX_FUTURE end
+        if t > holdUntilGlobal then holdUntilGlobal = t end
     end
 
-    local player = Players:GetPlayerFromCharacter(char)
-    if not player or player == LOCAL_PLAYER then return end
+    setHold(now + getHoldTime(len))
+    lastAnimT = now
 
-    if CFG.DEBUG then print("[STATE]", char.Name, new.Name) end
-    triggerHold(char, "state")
-end
+    if isAbove or len >= FAR_ANIM_LEN then
+        setHold(now + HOLD_LONG)
+    end
 
-local function disconnectChar(char)
-    local conns = charConns[char]
-    if conns then
-        for _, c in ipairs(conns) do c:Disconnect() end
-        charConns[char] = nil
+    local pri = track.Priority
+    if pri and ATTACK_PRIORITIES[pri] then
+        setHold(now + HOLD_MEDIUM)
     end
 end
 
 local function hookChar(char)
-    disconnectChar(char)
+    if charConns[char] then
+        for _, c in ipairs(charConns[char]) do c:Disconnect() end
+        charConns[char] = nil
+    end
 
     local humanoid = char:FindFirstChildOfClass("Humanoid")
-    if not humanoid then
-        if CFG.DEBUG then print("[HOOK] no humanoid", char.Name) end
-        return
-    end
-
+    if not humanoid then return end
     local animator = humanoid:FindFirstChildOfClass("Animator")
-    if not animator then
-        animator = humanoid:WaitForChild("Animator", 3)
-    end
-    if not animator then
-        if CFG.DEBUG then print("[HOOK] NO animator", char.Name) end
-        return
-    end
+        or humanoid:WaitForChild("Animator", 3)
+    if not animator then return end
 
-    local conns = {}
-    if CFG.DEBUG then print("[HOOK] char", char.Name) end
+    local conn = animator.AnimationPlayed:Connect(function(track)
+        onAnimPlay(track, char, os.clock())
+    end)
 
-    table.insert(conns, animator.AnimationPlayed:Connect(function(track)
-        onAnimPlay(track, char)
-    end))
+    charConns[char] = { conn }
 
-    table.insert(conns, humanoid.StateChanged:Connect(function(old, new)
-        onStateChanged(humanoid, old, new, char)
-    end))
-
-    local function hookTool(tool)
-        if not tool:IsA("Tool") then return end
-        table.insert(conns, tool.Activated:Connect(function()
-            onToolActivated(tool, char)
-        end))
-    end
-
-    for _, c in ipairs(char:GetChildren()) do hookTool(c) end
-    table.insert(conns, char.ChildAdded:Connect(hookTool))
-
-    table.insert(conns, char.Destroying:Connect(function()
-        disconnectChar(char)
-    end))
-
-    charConns[char] = conns
+    char.Destroying:Connect(function()
+        if charConns[char] then
+            for _, c in ipairs(charConns[char]) do c:Disconnect() end
+            charConns[char] = nil
+        end
+    end)
 end
 
 for _, p in ipairs(Players:GetPlayers()) do
@@ -279,34 +236,97 @@ Players.PlayerAdded:Connect(function(p)
 end)
 
 Players.PlayerRemoving:Connect(function(p)
-    if p.Character then disconnectChar(p.Character) end
-end)
-
-RunService.RenderStepped:Connect(function()
-    if not ENABLED then return end
-    local t = now()
-
-    if lastHoldUntil > t then
-        holdF(t)
-    elseif isHoldingF then
-        releaseF()
+    predicted[p] = nil
+    if p.Character and charConns[p.Character] then
+        for _, c in ipairs(charConns[p.Character]) do c:Disconnect() end
+        charConns[p.Character] = nil
     end
 end)
 
-UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
-    if input.KeyCode == CFG.TOGGLE_KEY then
-        local t = now()
-        if t - lastToggle < 0.2 then return end
-        lastToggle = t
-        ENABLED = not ENABLED
-        updateUI()
-        print("[TOGGLE]", ENABLED and "ON" or "OFF")
-        if not ENABLED then
-            lastHoldUntil = 0
-            releaseF()
+-- ========== SCAN ==========
+local function scan()
+    if not ENABLED then return end
+    local now = os.clock()
+    if now - lastScan < SCAN_INTERVAL then return end
+    lastScan = now
+
+    local myChar = LOCAL_PLAYER.Character
+    local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myRoot or not myHum or myHum.Health <= 0 then
+        predicted = {}
+        releaseF()
+        return
+    end
+
+    local myPos = myRoot.Position
+
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LOCAL_PLAYER then continue end
+        local char = p.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then continue end
+
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then continue end
+
+        local rel = root.Position - myPos
+        local distSq = rel.X*rel.X + rel.Y*rel.Y + rel.Z*rel.Z
+        local mult = rel.Y > 3 and VERTICAL_BOOST or 1
+        if distSq > (RADIUS_PREDICT * mult)^2 then continue end
+
+        local vel = root.AssemblyLinearVelocity
+        local vm = (typeof(vel) == "Vector3") and vel.Magnitude or 0
+        if vm >= PREDICT_SPEED then
+            local vUnit = vel / vm
+            local toMe = -rel / (math.sqrt(distSq) + 1e-6)
+            if vUnit:Dot(toMe) > 0.3 then
+                predicted[p] = math.max(predicted[p] or 0, now + HOLD_SHORT)
+            end
         end
     end
-end)
 
-print("[2] Script loaded, ENABLED =", ENABLED)
+    local maxHold = holdUntilGlobal
+    for _, t in pairs(predicted) do
+        if t > maxHold then maxHold = t end
+    end
+    for k, t in pairs(predicted) do
+        if t < now then predicted[k] = nil end
+    end
+
+    if holdUntilGlobal <= now then
+        holdUntilGlobal = 0
+    end
+
+    if maxHold > now + MAX_HOLD_TIME then
+        maxHold = now + MAX_HOLD_TIME
+    end
+
+    if now - lastAnimT <= GRACE_PERIOD then
+        maxHold = math.max(maxHold, now + GRACE_PERIOD)
+    end
+
+    if maxHold > now then
+        holdF(now)
+    elseif now - lastAnimT >= SILENCE_RELEASE then
+        releaseF()
+    else
+        holdF(now)
+    end
+    keepAlive(now)
+end
+
+RunService.Heartbeat:Connect(scan)
+
+-- ========== TOGGLE ==========
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == TOGGLE_KEY then
+        local now = os.clock()
+        if now - lastToggle < 0.2 then return end
+        lastToggle = now
+        ENABLED = not ENABLED
+        updateUI()
+        if not ENABLED then releaseF() end
+    end
+end)
