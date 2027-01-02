@@ -6,7 +6,6 @@ local UserInputService = game:GetService("UserInputService")
 local LOCAL_PLAYER = Players.LocalPlayer
 
 -- ========== CẤU HÌNH ==========
-local RADIUS_NEAR      = 4
 local RADIUS_DASH      = 8
 local RADIUS_PREDICT   = 6
 local PREDICT_SPEED    = 6
@@ -30,15 +29,42 @@ local FAR_ANIM_LEN     = 1.0
 
 local TOGGLE_KEY       = Enum.KeyCode.T
 local START_ENABLED    = true
-local SCAN_INTERVAL    = 0.03   -- scan mỗi 0.03s (~33Hz) thay vì mỗi frame
+local SCAN_INTERVAL    = 0.03
 -- ==============================
 
+-- Bạn bè / team — không auto-parry họ
 local IGNORE_IDS = {
-    ["7815618175"] = true, ["7807831448"] = true,
-    ["14516273501"] = true, ["125750702"] = true, ["180436148"] = true,
+    ["7815618175"] = true,   -- PlayerA (team)
+    ["7807831448"] = true,   -- PlayerB
+    ["14516273501"] = true,  -- PlayerC
+    ["125750702"]  = true,   -- PlayerD
+    ["180436148"]  = true,   -- PlayerE
+}
+
+local ATTACK_PRIORITIES = {
+    [Enum.AnimationPriority.Action] = true,
+    [Enum.AnimationPriority.Action2] = true,
+    [Enum.AnimationPriority.Action3] = true,
+    [Enum.AnimationPriority.Action4] = true,
 }
 
 local function extractId(s) return type(s)=="string" and s:match("(%d+)%s*$") or "" end
+
+-- Guard VIM
+local VIM_AVAILABLE = pcall(function()
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+end)
+
+local function sendKey(down)
+    if not VIM_AVAILABLE then return end
+    pcall(function()
+        VirtualInputManager:SendKeyEvent(down, Enum.KeyCode.F, false, game)
+    end)
+end
+
+if not VIM_AVAILABLE then
+    warn("[AnimToggle] VirtualInputManager bị chặn — script vô dụng.")
+end
 
 local rng = Random.new()
 local function randRange(a,b) return a + rng:NextNumber()*(b-a) end
@@ -54,10 +80,14 @@ end
 
 local isHoldingF, holdStart, lastPause = false, 0, 0
 local lastResend, currentResend = 0, 0.08
-local ENABLED = START_ENABLED
+local ENABLED = START_ENABLED and VIM_AVAILABLE
 local holdUntilGlobal = 0
 local lastAnimT = 0
 local lastScan = 0
+local lastToggle = 0
+
+local predicted = {}
+local charConns = {}
 
 -- ========== UI ==========
 local screenGui = Instance.new("ScreenGui")
@@ -80,33 +110,39 @@ local function updateUI()
 end
 updateUI()
 
-local function sendKey(down)
-    VirtualInputManager:SendKeyEvent(down, Enum.KeyCode.F, false, game)
-end
-
+-- ========== HOLD / RELEASE ==========
 local function holdF(now)
+    -- Check pause TRƯỚC KHI set isHoldingF
+    if lastPause > 0 and now < lastPause then
+        return
+    end
+    if lastPause > 0 and now >= lastPause then
+        lastPause = 0
+    end
+
     if not isHoldingF then
         isHoldingF = true; holdStart = now
         sendKey(true); lastResend = now
         currentResend = randRange(RESEND_MIN, RESEND_MAX)
-    else
-        if lastPause > 0 and now > lastPause then lastPause = 0 end
-        if now - holdStart > MAX_HOLD_TIME then
-            if now - lastPause > MAX_HOLD_TIME then
-                sendKey(false); lastPause = now + MAX_HOLD_PAUSE
-                isHoldingF = false; return
-            end
-        end
-        if lastPause > 0 and now < lastPause then return end
-        if now - lastResend >= currentResend then
-            sendKey(true); lastResend = now
-            currentResend = randRange(RESEND_MIN, RESEND_MAX)
-        end
+        return
+    end
+
+    if now - holdStart > MAX_HOLD_TIME then
+        sendKey(false)
+        lastPause = now + MAX_HOLD_PAUSE
+        isHoldingF = false
+        return
+    end
+
+    if now - lastResend >= currentResend then
+        sendKey(true); lastResend = now
+        currentResend = randRange(RESEND_MIN, RESEND_MAX)
     end
 end
 
 local function releaseF()
     if isHoldingF then isHoldingF = false; sendKey(false) end
+    lastPause = 0
 end
 
 local function keepAlive(now)
@@ -115,17 +151,24 @@ local function keepAlive(now)
     end
 end
 
--- ========== HOOK ANIMATIONPLAYED (bắt anim tức thì) ==========
-local function onAnimPlay(track, char)
+-- ========== ANIM PLAY HOOK ==========
+local function onAnimPlay(track, char, now)
     if not ENABLED then return end
-    local anim = track.Animation
-    if not anim then return end
+    if not char or not char.Parent then return end
+
+    local anim = track and track.Animation
+    if not anim or not anim.AnimationId then return end
     if IGNORE_IDS[extractId(anim.AnimationId)] then return end
 
     local myChar = LOCAL_PLAYER.Character
     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-    local theirRoot = char and char:FindFirstChild("HumanoidRootPart")
+    local theirRoot = char:FindFirstChild("HumanoidRootPart")
     if not myRoot or not theirRoot then return end
+
+    local myHum = myChar:FindFirstChildOfClass("Humanoid")
+    local theirHum = char:FindFirstChildOfClass("Humanoid")
+    if not myHum or myHum.Health <= 0 then return end
+    if not theirHum or theirHum.Health <= 0 then return end
 
     local rel = theirRoot.Position - myRoot.Position
     local distSq = rel.X*rel.X + rel.Y*rel.Y + rel.Z*rel.Z
@@ -133,35 +176,49 @@ local function onAnimPlay(track, char)
     local mult = isAbove and VERTICAL_BOOST or 1
     if distSq > (RADIUS_DASH * mult)^2 then return end
 
-    local now = os.clock()
     local len = track.Length or 0
-    local hu = now + getHoldTime(len)
-    if hu > holdUntilGlobal then holdUntilGlobal = hu end
+    local MAX_FUTURE = now + MAX_HOLD_TIME
+    local function setHold(t)
+        if t > MAX_FUTURE then t = MAX_FUTURE end
+        if t > holdUntilGlobal then holdUntilGlobal = t end
+    end
+
+    setHold(now + getHoldTime(len))
     lastAnimT = now
 
     if isAbove or len >= FAR_ANIM_LEN then
-        local pu = now + HOLD_LONG
-        if pu > holdUntilGlobal then holdUntilGlobal = pu end
+        setHold(now + HOLD_LONG)
     end
 
-    -- ưu tiên cao = attack anim
     local pri = track.Priority
-    if pri == Enum.AnimationPriority.Action
-        or pri == Enum.AnimationPriority.Action2
-        or pri == Enum.AnimationPriority.Action3
-        or pri == Enum.AnimationPriority.Action4 then
-        local pu = now + HOLD_MEDIUM
-        if pu > holdUntilGlobal then holdUntilGlobal = pu end
+    if pri and ATTACK_PRIORITIES[pri] then
+        setHold(now + HOLD_MEDIUM)
     end
 end
 
 local function hookChar(char)
+    if charConns[char] then
+        for _, c in ipairs(charConns[char]) do c:Disconnect() end
+        charConns[char] = nil
+    end
+
     local humanoid = char:FindFirstChildOfClass("Humanoid")
     if not humanoid then return end
     local animator = humanoid:FindFirstChildOfClass("Animator")
+        or humanoid:WaitForChild("Animator", 3)
     if not animator then return end
-    animator.AnimationPlayed:Connect(function(track)
-        onAnimPlay(track, char)
+
+    local conn = animator.AnimationPlayed:Connect(function(track)
+        onAnimPlay(track, char, os.clock())
+    end)
+
+    charConns[char] = { conn }
+
+    char.Destroying:Connect(function()
+        if charConns[char] then
+            for _, c in ipairs(charConns[char]) do c:Disconnect() end
+            charConns[char] = nil
+        end
     end)
 end
 
@@ -174,12 +231,19 @@ end
 
 Players.PlayerAdded:Connect(function(p)
     if p == LOCAL_PLAYER then return end
+    if p.Character then hookChar(p.Character) end
     p.CharacterAdded:Connect(hookChar)
 end)
 
--- ========== SCAN NHẸ (chỉ predict velocity) ==========
-local predicted = {}
+Players.PlayerRemoving:Connect(function(p)
+    predicted[p] = nil
+    if p.Character and charConns[p.Character] then
+        for _, c in ipairs(charConns[p.Character]) do c:Disconnect() end
+        charConns[p.Character] = nil
+    end
+end)
 
+-- ========== SCAN ==========
 local function scan()
     if not ENABLED then return end
     local now = os.clock()
@@ -187,10 +251,12 @@ local function scan()
     lastScan = now
 
     local myChar = LOCAL_PLAYER.Character
+    local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
     local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
-    if not myRoot then
+    if not myRoot or not myHum or myHum.Health <= 0 then
         predicted = {}
-        releaseF(); return
+        releaseF()
+        return
     end
 
     local myPos = myRoot.Position
@@ -201,13 +267,16 @@ local function scan()
         local root = char and char:FindFirstChild("HumanoidRootPart")
         if not root then continue end
 
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not hum or hum.Health <= 0 then continue end
+
         local rel = root.Position - myPos
         local distSq = rel.X*rel.X + rel.Y*rel.Y + rel.Z*rel.Z
         local mult = rel.Y > 3 and VERTICAL_BOOST or 1
         if distSq > (RADIUS_PREDICT * mult)^2 then continue end
 
         local vel = root.AssemblyLinearVelocity
-        local vm = vel and vel.Magnitude or 0
+        local vm = (typeof(vel) == "Vector3") and vel.Magnitude or 0
         if vm >= PREDICT_SPEED then
             local vUnit = vel / vm
             local toMe = -rel / (math.sqrt(distSq) + 1e-6)
@@ -223,6 +292,14 @@ local function scan()
     end
     for k, t in pairs(predicted) do
         if t < now then predicted[k] = nil end
+    end
+
+    if holdUntilGlobal <= now then
+        holdUntilGlobal = 0
+    end
+
+    if maxHold > now + MAX_HOLD_TIME then
+        maxHold = now + MAX_HOLD_TIME
     end
 
     if now - lastAnimT <= GRACE_PERIOD then
@@ -245,6 +322,9 @@ RunService.Heartbeat:Connect(scan)
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == TOGGLE_KEY then
+        local now = os.clock()
+        if now - lastToggle < 0.2 then return end
+        lastToggle = now
         ENABLED = not ENABLED
         updateUI()
         if not ENABLED then releaseF() end
