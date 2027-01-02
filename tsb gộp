@@ -1,0 +1,555 @@
+-- ============================================================
+-- SCRIPT TỔNG HỢP v22
+-- E: MODE 1 (chuột phải = TP) ↔ MODE 2 (chuột phải = giữ F)
+-- G: Tàng hình | C: Dash/Fly | V: AutoDash
+-- Đặt trong StarterCharacterScripts
+-- ============================================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local rootPart = character:WaitForChild("HumanoidRootPart")
+local humanoid = character:WaitForChild("Humanoid")
+
+-- ============================================================
+-- BIẾN CHUNG
+-- ============================================================
+
+-- 1 = chuột phải TP | 2 = chuột phải giữ F
+local currentMode = 1
+
+local isHoldingRightClick = false
+local tpConnection = nil
+local lockedTarget = nil
+
+local invMode = nil
+local invParts = {}
+local invConnections = {}
+local OFFSET_G = -9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999
+
+-- ============================================================
+-- DASH / FLY / AUTO DASH
+-- ============================================================
+
+local DASH_KEY = Enum.KeyCode.C
+local DASH_SPEED = 100
+local DASH_TIME = 0.28
+local DASH_COOLDOWN = 0
+local DASH_UP_BIAS = 0.12
+
+local FLY_SPEED = 365
+local FLY_UP_DOWN = 45
+local HOLD_THRESHOLD = 0.18
+
+local AUTO_TOGGLE_KEY = Enum.KeyCode.V
+local AUTO_DASH_ENABLED = true
+local AUTO_DASH_SPEED = 100
+local AUTO_DASH_TIME = 0.22
+local AUTO_DASH_COOLDOWN = 0.35
+local AUTO_DASH_HORIZONTAL_ONLY = true
+
+local isDashing = false
+local isFlying = false
+local onCooldown = false
+local holdTimer = 0
+local cDown = false
+
+local autoOnCooldown = false
+local lastHealth = nil
+local healthConn = nil
+local lastCharacter = nil
+
+local lv, ao, attach
+local flyConn
+local dashToken = 0
+
+-- ============================================================
+-- THÔNG BÁO
+-- ============================================================
+
+local function notify(text, color)
+    print("[Script] " .. text)
+    pcall(function()
+        local screenGui = LocalPlayer.PlayerGui:FindFirstChild("ScriptNotify")
+        if not screenGui then
+            screenGui = Instance.new("ScreenGui")
+            screenGui.Name = "ScriptNotify"
+            screenGui.ResetOnSpawn = false
+            screenGui.Parent = LocalPlayer.PlayerGui
+        end
+        local label = screenGui:FindFirstChild("Label")
+        if not label then
+            label = Instance.new("TextLabel")
+            label.Name = "Label"
+            label.Size = UDim2.new(0, 300, 0, 40)
+            label.Position = UDim2.new(0.5, -150, 0, 20)
+            label.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+            label.BackgroundTransparency = 0.4
+            label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
+            label.TextScaled = true
+            label.Font = Enum.Font.GothamBold
+            label.Text = text
+            label.Parent = screenGui
+        else
+            label.Text = text
+            label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
+            label.Visible = true
+        end
+        task.delay(1.5, function()
+            if label and label.Parent then label.Visible = false end
+        end)
+    end)
+end
+
+-- ============================================================
+-- CHỌN ĐỊCH GẦN CHUỘT NHẤT (TELEPORT)
+-- ============================================================
+
+local function getNearestEnemyNearMouse()
+    local mousePos = UserInputService:GetMouseLocation()
+    local closest = nil
+    local closestDist = math.huge
+
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Character then
+            local head = player.Character:FindFirstChild("Head")
+            if head then
+                local headPos, onScreen = Camera:WorldToViewportPoint(head.Position)
+                if onScreen then
+                    local dist = Vector2.new(headPos.X - mousePos.X, headPos.Y - mousePos.Y).Magnitude
+                    if dist < 300 and dist < closestDist then
+                        closestDist = dist
+                        closest = player
+                    end
+                end
+            end
+        end
+    end
+
+    return closest
+end
+
+local function isTargetValid(target)
+    if not target then return false end
+    local char = target.Character
+    if not char then return false end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    local hum = char:FindFirstChild("Humanoid")
+    if not hrp or not hum then return false end
+    if hum.Health <= 0 then return false end
+    return true
+end
+
+-- ============================================================
+-- TELEPORT
+-- ============================================================
+
+local function teleportToTarget(targetPlayer)
+    if not targetPlayer then return end
+    character = LocalPlayer.Character
+    if not character then return end
+    rootPart = character:FindFirstChild("HumanoidRootPart")
+    if not rootPart then return end
+    Camera = workspace.CurrentCamera
+    if not Camera then return end
+
+    local targetChar = targetPlayer.Character
+    if not targetChar then return end
+    local targetRoot = targetChar:FindFirstChild("HumanoidRootPart")
+    if not targetRoot then return end
+
+    local targetPosition = targetRoot.Position
+    local targetLookVector = targetRoot.CFrame.LookVector
+
+    local behindPosition = targetPosition - (targetLookVector * 2.5)
+    behindPosition = Vector3.new(behindPosition.X, targetPosition.Y, behindPosition.Z)
+
+    rootPart.CanCollide = false
+    rootPart.CFrame = CFrame.new(behindPosition)
+
+    local directionToTarget = (targetPosition - behindPosition).Unit
+    local lookDirection = Vector3.new(directionToTarget.X, 0, directionToTarget.Z).Unit
+
+    if lookDirection.Magnitude > 0.001 then
+        rootPart.CFrame = CFrame.lookAlong(rootPart.Position, lookDirection, Vector3.new(0, 1, 0))
+        local newCameraPos = rootPart.Position - (lookDirection * 5) + Vector3.new(0, 2, 0)
+        Camera.CFrame = CFrame.lookAt(newCameraPos, rootPart.Position, Vector3.new(0, 1, 0))
+    end
+    rootPart.CanCollide = true
+end
+
+-- ============================================================
+-- INVISIBLE (G)
+-- ============================================================
+
+local function refreshCharacter()
+    character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+    humanoid = character:WaitForChild("Humanoid")
+    rootPart = character:WaitForChild("HumanoidRootPart")
+    invParts = {}
+    for _, desc in pairs(character:GetDescendants()) do
+        if desc:IsA("BasePart") and desc.Transparency == 0 then
+            table.insert(invParts, desc)
+        end
+    end
+end
+
+local function setInvisible(state)
+    for _, part in pairs(invParts) do
+        part.Transparency = state and 0.5 or 0
+    end
+end
+
+local function toggleInvisible()
+    if invMode == "G" then
+        invMode = nil
+        setInvisible(false)
+        notify("Invisible: OFF", Color3.fromRGB(255, 80, 80))
+    else
+        if invMode ~= nil then setInvisible(false) end
+        invMode = "G"
+        setInvisible(true)
+        notify("Invisible: ON [G]", Color3.fromRGB(80, 255, 120))
+    end
+end
+
+table.insert(invConnections, RunService.Heartbeat:Connect(function()
+    if invMode and rootPart and humanoid then
+        local originalCFrame = rootPart.CFrame
+        local originalOffset = humanoid.CameraOffset
+        local below = originalCFrame * CFrame.new(0, OFFSET_G, 0)
+        rootPart.CFrame = below
+        humanoid.CameraOffset = below:ToObjectSpace(CFrame.new(originalCFrame.Position)).Position
+        RunService.RenderStepped:Wait()
+        rootPart.CFrame = originalCFrame
+        humanoid.CameraOffset = originalOffset
+    end
+end))
+
+-- ============================================================
+-- DASH / FLY / AUTO ESCAPE
+-- ============================================================
+
+local function getControlPart()
+    local char = LocalPlayer.Character
+    if not char then return nil, nil end
+    local hum = char:FindFirstChildWhichIsA("Humanoid")
+    if hum and hum.SeatPart then
+        local seat = hum.SeatPart
+        local model = seat.Parent
+        while model and not model:IsA("Model") do model = model.Parent end
+        if model then return model.PrimaryPart or seat, model end
+        return seat, nil
+    end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    return hrp, char
+end
+
+local function clearForces()
+    if flyConn then flyConn:Disconnect() flyConn = nil end
+    if lv then lv:Destroy() lv = nil end
+    if ao then ao:Destroy() ao = nil end
+    if attach then attach:Destroy() attach = nil end
+
+    local char = LocalPlayer.Character
+    if char then
+        local hum = char:FindFirstChildWhichIsA("Humanoid")
+        if hum then hum.PlatformStand = false end
+    end
+    isDashing = false
+    isFlying = false
+end
+
+local function attachForces(part, model)
+    attach = Instance.new("Attachment")
+    attach.Name = "ScriptDashAttach"
+    attach.Parent = part
+
+    lv = Instance.new("LinearVelocity")
+    lv.Name = "ScriptDashLV"
+    lv.MaxForce = math.huge
+    lv.VectorVelocity = Vector3.zero
+    lv.RelativeTo = Enum.ActuatorRelativeTo.World
+    lv.Attachment0 = attach
+    lv.Parent = part
+
+    ao = Instance.new("AlignOrientation")
+    ao.Name = "ScriptDashAO"
+    ao.Mode = Enum.OrientationAlignmentMode.OneAttachment
+    ao.Attachment0 = attach
+    ao.CFrame = part.CFrame
+    ao.MaxTorque = 1e6
+    ao.Responsiveness = 50
+    ao.Parent = part
+
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildWhichIsA("Humanoid")
+    if hum and not model then hum.PlatformStand = true end
+end
+
+local function doDashCustom(speed, duration, cooldown, direction)
+    if isDashing or isFlying or onCooldown then return end
+    local part, model = getControlPart()
+    if not part or not part.Parent then return end
+
+    isDashing = true
+    dashToken += 1
+    local currentToken = dashToken
+    attachForces(part, model)
+
+    local dir
+    if direction then
+        dir = direction.Unit
+    else
+        local look = Camera.CFrame.LookVector
+        dir = (look + Vector3.new(0, DASH_UP_BIAS, 0)).Unit
+    end
+    lv.VectorVelocity = dir * speed
+
+    task.delay(duration, function()
+        if currentToken ~= dashToken then return end
+        if not isDashing then return end
+        if lv then lv.VectorVelocity = Vector3.zero end
+        clearForces()
+        onCooldown = true
+        task.delay(cooldown, function() onCooldown = false end)
+    end)
+end
+
+local function doDash()
+    doDashCustom(DASH_SPEED, DASH_TIME, DASH_COOLDOWN, nil)
+end
+
+local function getRandomEscapeDirection()
+    if AUTO_DASH_HORIZONTAL_ONLY then
+        local angle = math.random() * math.pi * 2
+        return Vector3.new(math.cos(angle), 0.15, math.sin(angle))
+    else
+        local v = Vector3.new(
+            math.random() - 0.5,
+            math.random() * 0.6 + 0.1,
+            math.random() - 0.5
+        )
+        return v.Magnitude > 0 and v.Unit or Vector3.new(1, 0, 0)
+    end
+end
+
+local function doAutoDash()
+    if not AUTO_DASH_ENABLED then return end
+    if autoOnCooldown then return end
+    if isFlying then return end
+    autoOnCooldown = true
+    local dir = getRandomEscapeDirection()
+    doDashCustom(AUTO_DASH_SPEED, AUTO_DASH_TIME, AUTO_DASH_COOLDOWN, dir)
+    task.delay(AUTO_DASH_COOLDOWN, function() autoOnCooldown = false end)
+end
+
+local function bindHealthWatch(char)
+    if healthConn then healthConn:Disconnect() healthConn = nil end
+    lastCharacter = char
+    local hum = char:WaitForChild("Humanoid", 5)
+    if not hum then return end
+    lastHealth = hum.Health
+    healthConn = hum.HealthChanged:Connect(function(newHealth)
+        if lastCharacter ~= char then return end
+        local prev = lastHealth or newHealth
+        lastHealth = newHealth
+        if newHealth < prev then doAutoDash() end
+    end)
+end
+
+local function startFly()
+    if isFlying then return end
+    local part, model = getControlPart()
+    if not part or not part.Parent then return end
+
+    dashToken += 1
+    if isDashing then clearForces() end
+    isDashing = false
+    isFlying = true
+    attachForces(part, model)
+
+    flyConn = RunService.RenderStepped:Connect(function()
+        if not isFlying or not lv or not lv.Parent then
+            clearForces()
+            return
+        end
+        local dir = Camera.CFrame.LookVector
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+            dir += Vector3.new(0, 1, 0) * (FLY_UP_DOWN / FLY_SPEED)
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+            dir -= Vector3.new(0, 1, 0) * (FLY_UP_DOWN / FLY_SPEED)
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+            dir -= Camera.CFrame.RightVector * 0.6
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+            dir += Camera.CFrame.RightVector * 0.6
+        end
+        if dir.Magnitude > 0 then dir = dir.Unit end
+        lv.VectorVelocity = dir * FLY_SPEED
+        if ao then ao.CFrame = part.CFrame end
+    end)
+end
+
+local function stopFly()
+    if not isFlying then return end
+    clearForces()
+    onCooldown = true
+    task.delay(DASH_COOLDOWN, function() onCooldown = false end)
+end
+
+-- ============================================================
+-- CHUỘT PHẢI — MODE 1: TP | MODE 2: GIỮ F
+-- ============================================================
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
+    if gameProcessed then return end
+    if isHoldingRightClick then return end
+    isHoldingRightClick = true
+
+    if currentMode == 1 then
+        -- MODE 1: Teleport gần chuột
+        lockedTarget = getNearestEnemyNearMouse()
+        if lockedTarget then teleportToTarget(lockedTarget) end
+
+        if tpConnection then tpConnection:Disconnect() end
+        tpConnection = RunService.Stepped:Connect(function()
+            if not isHoldingRightClick then return end
+            if not isTargetValid(lockedTarget) then
+                lockedTarget = getNearestEnemyNearMouse()
+            end
+            if lockedTarget then teleportToTarget(lockedTarget) end
+        end)
+
+    elseif currentMode == 2 then
+        -- MODE 2: giữ chuột phải = giữ F
+        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F, false, game)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType ~= Enum.UserInputType.MouseButton2 then return end
+    isHoldingRightClick = false
+
+    if currentMode == 1 then
+        if tpConnection then tpConnection:Disconnect() tpConnection = nil end
+        lockedTarget = nil
+    elseif currentMode == 2 then
+        -- Thả F
+        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F, false, game)
+    end
+end)
+
+-- ============================================================
+-- PHÍM C: Dash / Fly
+-- ============================================================
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    if input.KeyCode ~= DASH_KEY then return end
+    if cDown then return end
+    cDown = true
+    holdTimer = 0
+
+    if isFlying or onCooldown then return end
+    doDash()
+
+    task.spawn(function()
+        local start = tick()
+        while cDown and (tick() - start) < HOLD_THRESHOLD do
+            task.wait(0.01)
+        end
+        if cDown and not isFlying then
+            startFly()
+        end
+    end)
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.KeyCode ~= DASH_KEY then return end
+    cDown = false
+    if isFlying then stopFly() end
+end)
+
+-- ============================================================
+-- PHÍM E / G / V
+-- ============================================================
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+
+    if input.KeyCode == Enum.KeyCode.E then
+        if currentMode == 1 then
+            currentMode = 2
+            notify("MODE 2: Chuột phải = Giữ F", Color3.fromRGB(100, 200, 255))
+        else
+            currentMode = 1
+            notify("MODE 1: Chuột phải = TELEPORT", Color3.fromRGB(100, 255, 200))
+        end
+        return
+    end
+
+    if input.KeyCode == Enum.KeyCode.G then
+        toggleInvisible()
+        return
+    end
+
+    if input.KeyCode == AUTO_TOGGLE_KEY then
+        AUTO_DASH_ENABLED = not AUTO_DASH_ENABLED
+        if AUTO_DASH_ENABLED then
+            notify("AUTO DASH: BẬT", Color3.fromRGB(0, 255, 0))
+        else
+            notify("AUTO DASH: TẮT", Color3.fromRGB(255, 0, 0))
+        end
+        return
+    end
+end)
+
+-- ============================================================
+-- RESPAWN
+-- ============================================================
+
+local function onCharacter(newChar)
+    dashToken += 1
+    clearForces()
+    onCooldown = false
+    autoOnCooldown = false
+    cDown = false
+
+    character = newChar
+    rootPart = newChar:WaitForChild("HumanoidRootPart")
+    humanoid = newChar:WaitForChild("Humanoid")
+    Camera = workspace.CurrentCamera
+
+    lockedTarget = nil
+    invMode = nil
+    setInvisible(false)
+    refreshCharacter()
+    bindHealthWatch(newChar)
+end
+
+LocalPlayer.CharacterAdded:Connect(onCharacter)
+if LocalPlayer.Character then onCharacter(LocalPlayer.Character) end
+
+RunService.RenderStepped:Connect(function()
+    Camera = workspace.CurrentCamera
+end)
+
+-- ============================================================
+-- KHỞI TẠO
+-- ============================================================
+
+refreshCharacter()
+
+notify("Loaded! E=Mode | G=Invis | C=Dash/Fly | V=AutoDash", Color3.fromRGB(0, 200, 255))
+print("✅ SCRIPT TỔNG HỢP v22 LOADED")
+print("📌 [E] Mode 1: Chuột phải = TP | Mode 2: Chuột phải = Giữ F")
+print("📌 [G] Tàng hình | [C] Dash/Fly | [V] AutoDash")
